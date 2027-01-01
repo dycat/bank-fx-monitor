@@ -38,6 +38,7 @@ import {
   isPasswordConfigured,
 } from "./lib/auth";
 import { encryptSecret, timingSafeEqualString } from "./lib/crypto";
+import { shouldRunDailyPrune, verifyCronRequest } from "./lib/cronAuth";
 import { validateBarkConfig } from "./notifiers/bark";
 import { validateSmtpConfig } from "./notifiers/smtp";
 
@@ -255,6 +256,37 @@ app.post("/api/auth/logout", (c) => {
   return c.json({ ok: true });
 });
 
+app.post("/api/cron/sync", async (c) => {
+  const auth = await verifyCronRequest(c.req.raw, c.env.CRON_SECRET);
+  if (!auth.configured) {
+    return c.json({ error: "CRON_SECRET secret is not configured" }, 503);
+  }
+  if (!auth.authorized) {
+    return c.json({ error: "Unauthorized cron token" }, 401);
+  }
+
+  const url = new URL(c.req.url);
+  const summary = await runSyncAndEvaluate(c.env, {
+    dashboardOrigin: url.origin,
+  });
+
+  const forcePrune = url.searchParams.get("prune") === "1";
+  let prunedRates = 0;
+  if (shouldRunDailyPrune(new Date(), forcePrune)) {
+    const retentionDays = Number(c.env.RETENTION_DAYS ?? "90") || 90;
+    prunedRates = await pruneOldRates(c.env.DB, retentionDays);
+    console.log(
+      JSON.stringify({
+        event: "fx_rates_pruned",
+        retentionDays,
+        deleted: prunedRates,
+      }),
+    );
+  }
+
+  return c.json({ ok: true, ...summary, prunedRates });
+});
+
 // Protect all other /api/* routes (fail closed when auth is unconfigured)
 app.use("/api/*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
@@ -262,7 +294,8 @@ app.use("/api/*", async (c, next) => {
     path === "/api/health" ||
     path === "/api/auth/me" ||
     path === "/api/auth/login" ||
-    path === "/api/auth/logout"
+    path === "/api/auth/logout" ||
+    path === "/api/cron/sync"
   ) {
     return next();
   }
@@ -518,10 +551,12 @@ export default {
     env: WorkerEnv,
     ctx: ExecutionContext,
   ): Promise<void> {
-    if (controller.cron === "0 3 * * *") {
-      const retentionDays = Number(env.RETENTION_DAYS ?? "90") || 90;
-      ctx.waitUntil(
-        pruneOldRates(env.DB, retentionDays).then((deleted) => {
+    ctx.waitUntil(
+      (async () => {
+        await runSyncAndEvaluate(env);
+        if (shouldRunDailyPrune(new Date(), controller.cron === "0 3 * * *")) {
+          const retentionDays = Number(env.RETENTION_DAYS ?? "90") || 90;
+          const deleted = await pruneOldRates(env.DB, retentionDays);
           console.log(
             JSON.stringify({
               event: "fx_rates_pruned",
@@ -529,11 +564,8 @@ export default {
               deleted,
             }),
           );
-        }),
-      );
-      return;
-    }
-
-    ctx.waitUntil(runSyncAndEvaluate(env));
+        }
+      })(),
+    );
   },
 } satisfies ExportedHandler<WorkerEnv>;

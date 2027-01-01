@@ -7,4 +7,5 @@ export interface WorkerEnv {
   ENCRYPTION_KEY?: string;
   ADMIN_PASSWORD?: string;
   SESSION_SECRET?: string;
+  CRON_SECRET?: string;
 }
