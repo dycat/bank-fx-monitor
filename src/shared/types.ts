@@ -7,7 +7,7 @@ export type RateField =
   | "cash_sell"
   | "middle_rate";
 
-export type RuleOperator = "gte" | "lte" | "pct_up" | "pct_down";
+export type RuleOperator = "gte" | "lte" | "pct_up" | "pct_down" | "low_30d";
 export type TriggerMode = "cooldown" | "edge";
 export type ChannelType = "bark" | "smtp";
 export type AlertStatus = "sent" | "failed" | "skipped_quiet";
@@ -57,6 +57,7 @@ export const OPERATOR_LABELS: Record<RuleOperator, string> = {
   lte: "低于等于 (≤)",
   pct_up: "24h 涨幅 ≥ (%)",
   pct_down: "24h 跌幅 ≥ (%)",
+  low_30d: "触及 30 天低点（容差 %）",
 };
 
 export const DEFAULT_CURRENCIES = [
@@ -178,4 +179,18 @@ export interface AuthUser {
   email: string | null;
   accessEnabled: boolean;
   passwordEnabled: boolean;
+}
+
+export interface Rate30DayStats {
+  bank: BankCode;
+  currency: string;
+  minSpotSell: number | null;
+  maxSpotSell: number | null;
+  minSpotBuy: number | null;
+  maxSpotBuy: number | null;
+  minCashSell: number | null;
+  minCashBuy: number | null;
+  minMiddleRate: number | null;
+  sampleCount: number;
+  firstFetchedAt: string | null;
 }

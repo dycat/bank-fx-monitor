@@ -93,9 +93,18 @@ export function evaluateRuleDecision(params: {
   rule: MonitorRule;
   quote: FxRateQuote;
   baselineValue: number | null;
+  min30dValue?: number | null;
+  sampleCount30d?: number;
   now: Date;
 }): RuleDecision {
-  const { rule, quote, baselineValue, now } = params;
+  const {
+    rule,
+    quote,
+    baselineValue,
+    min30dValue = null,
+    sampleCount30d = 0,
+    now,
+  } = params;
 
   if (!rule.enabled) {
     return {
@@ -140,6 +149,19 @@ export function evaluateRuleDecision(params: {
       rule.operator === "pct_up"
         ? pctChange >= rule.threshold
         : pctChange <= -rule.threshold;
+  } else if (rule.operator === "low_30d") {
+    if (sampleCount30d < 2 || min30dValue === null || min30dValue <= 0) {
+      return {
+        conditionMet: false,
+        shouldNotify: false,
+        actualValue,
+        pctChange: null,
+        skipReason: "missing_baseline",
+      };
+    }
+    const tolerancePct = Math.max(0, rule.threshold);
+    pctChange = round4(((actualValue - min30dValue) / min30dValue) * 100);
+    conditionMet = actualValue <= min30dValue * (1 + tolerancePct / 100);
   }
 
   if (!conditionMet) {
@@ -201,17 +223,20 @@ export function buildAlertMessage(params: {
   quote: FxRateQuote;
   actualValue: number;
   pctChange: number | null;
+  min30dValue?: number | null;
   dashboardUrl?: string;
 }): AlertMessagePayload {
-  const { rule, quote, actualValue, pctChange, dashboardUrl } = params;
+  const { rule, quote, actualValue, pctChange, min30dValue, dashboardUrl } = params;
   const bankName = BANKS[quote.bank].name;
   const rateFieldLabel = RATE_FIELD_LABELS[rule.rateField];
   const operatorLabel = OPERATOR_LABELS[rule.operator];
   const unitVal = round4(actualValue / quote.unit);
   const thresholdText =
-    rule.operator === "pct_up" || rule.operator === "pct_down"
-      ? `${operatorLabel} ${rule.threshold}%`
-      : `${operatorLabel} ${rule.threshold}`;
+    rule.operator === "low_30d"
+      ? `30天低点${min30dValue ? ` ${min30dValue}` : ""}（容差 ${rule.threshold}%）`
+      : rule.operator === "pct_up" || rule.operator === "pct_down"
+        ? `${operatorLabel} ${rule.threshold}%`
+        : `${operatorLabel} ${rule.threshold}`;
 
   const lines = [
     `规则：${rule.name}`,
@@ -221,7 +246,8 @@ export function buildAlertMessage(params: {
     `触发条件：${thresholdText}`,
   ];
   if (pctChange !== null) {
-    lines.push(`24h 变化：${pctChange >= 0 ? "+" : ""}${pctChange}%`);
+    const label = rule.operator === "low_30d" ? "距30天低点" : "24h 变化";
+    lines.push(`${label}：${pctChange >= 0 ? "+" : ""}${pctChange}%`);
   }
   lines.push(`牌价发布时间：${quote.publishedAt}`);
 

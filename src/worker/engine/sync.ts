@@ -5,6 +5,7 @@ import type {
 } from "../../shared/types";
 import { fetchAllBankRates } from "../adapters";
 import {
+  get30DayStats,
   getBaselineRate24h,
   insertAlertLog,
   listChannels,
@@ -90,11 +91,15 @@ export async function runSyncAndEvaluate(
     quoteMap.set(`${quote.bank}:${quote.currency}`, quote);
   }
 
-  const [rules, channels] = await Promise.all([
+  const [rules, channels, stats30d] = await Promise.all([
     listEnabledRules(env.DB),
     listChannels(env.DB),
+    get30DayStats(env.DB, now),
   ]);
   const channelMap = new Map(channels.map((ch) => [ch.id, ch]));
+  const stats30dMap = new Map(
+    stats30d.map((s) => [`${s.bank}:${s.currency}`, s]),
+  );
 
   let alertsSent = 0;
   let alertsFailed = 0;
@@ -115,10 +120,31 @@ export async function runSyncAndEvaluate(
       );
     }
 
+    let min30dValue: number | null = null;
+    let sampleCount30d = 0;
+    if (rule.operator === "low_30d") {
+      const s = stats30dMap.get(`${rule.bank}:${rule.currency}`);
+      if (s) {
+        sampleCount30d = s.sampleCount;
+        min30dValue =
+          rule.rateField === "spot_sell"
+            ? s.minSpotSell
+            : rule.rateField === "spot_buy"
+              ? s.minSpotBuy
+              : rule.rateField === "cash_sell"
+                ? s.minCashSell
+                : rule.rateField === "cash_buy"
+                  ? s.minCashBuy
+                  : s.minMiddleRate;
+      }
+    }
+
     const decision = evaluateRuleDecision({
       rule,
       quote,
       baselineValue,
+      min30dValue,
+      sampleCount30d,
       now,
     });
 
@@ -159,6 +185,7 @@ export async function runSyncAndEvaluate(
       quote,
       actualValue: decision.actualValue,
       pctChange: decision.pctChange,
+      min30dValue,
       dashboardUrl: options.dashboardOrigin,
     });
 

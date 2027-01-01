@@ -14,6 +14,7 @@ import {
   createRule,
   deleteChannelRow,
   deleteRule,
+  get30DayStats,
   getChannelRowById,
   getLatestRates,
   getRateHistory,
@@ -55,6 +56,7 @@ const VALID_OPERATORS = new Set<RuleOperator>([
   "lte",
   "pct_up",
   "pct_down",
+  "low_30d",
 ]);
 const VALID_MODES = new Set<TriggerMode>(["cooldown", "edge"]);
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -86,7 +88,11 @@ function parseRulePayload(body: Record<string, unknown>): UpsertRuleInput {
   }
 
   const threshold = Number(body.threshold);
-  if (!Number.isFinite(threshold) || threshold <= 0) {
+  if (operator === "low_30d") {
+    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 10) {
+      throw new Error("30天低点容差需为 0 至 10 之间的百分比（如 0 或 0.2）");
+    }
+  } else if (!Number.isFinite(threshold) || threshold <= 0) {
     throw new Error("目标阈值必须为大于 0 的数字");
   }
 
@@ -317,14 +323,16 @@ app.use("/api/*", async (c, next) => {
 });
 
 app.get("/api/rates/latest", async (c) => {
-  const [rates, sources] = await Promise.all([
+  const [rates, sources, stats30d] = await Promise.all([
     getLatestRates(c.env.DB),
     getSourceStatuses(c.env.DB),
+    get30DayStats(c.env.DB),
   ]);
   return c.json({
     banks: BANKS,
     sources,
     rates,
+    stats30d,
   });
 });
 

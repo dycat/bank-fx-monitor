@@ -253,6 +253,78 @@ export async function getBaselineRate24h(
   return row[field];
 }
 
+interface Stats30dRow {
+  bank: BankCode;
+  currency: string;
+  min_spot_sell: number | null;
+  max_spot_sell: number | null;
+  min_spot_buy: number | null;
+  max_spot_buy: number | null;
+  min_cash_sell: number | null;
+  min_cash_buy: number | null;
+  min_middle_rate: number | null;
+  sample_count: number;
+  first_fetched_at: string | null;
+}
+
+export async function get30DayStats(
+  db: D1Database,
+  now: Date = new Date(),
+): Promise<
+  Array<{
+    bank: BankCode;
+    currency: string;
+    minSpotSell: number | null;
+    maxSpotSell: number | null;
+    minSpotBuy: number | null;
+    maxSpotBuy: number | null;
+    minCashSell: number | null;
+    minCashBuy: number | null;
+    minMiddleRate: number | null;
+    sampleCount: number;
+    firstFetchedAt: string | null;
+  }>
+> {
+  const sinceIso = new Date(
+    now.getTime() - 30 * 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  const { results } = await db
+    .prepare(
+      `SELECT
+         bank,
+         currency,
+         MIN(spot_sell) AS min_spot_sell,
+         MAX(spot_sell) AS max_spot_sell,
+         MIN(spot_buy) AS min_spot_buy,
+         MAX(spot_buy) AS max_spot_buy,
+         MIN(cash_sell) AS min_cash_sell,
+         MIN(cash_buy) AS min_cash_buy,
+         MIN(middle_rate) AS min_middle_rate,
+         COUNT(*) AS sample_count,
+         MIN(fetched_at) AS first_fetched_at
+       FROM fx_rates
+       WHERE fetched_at >= ?
+       GROUP BY bank, currency`,
+    )
+    .bind(sinceIso)
+    .all<Stats30dRow>();
+
+  return results.map((r) => ({
+    bank: r.bank,
+    currency: r.currency,
+    minSpotSell: r.min_spot_sell,
+    maxSpotSell: r.max_spot_sell,
+    minSpotBuy: r.min_spot_buy,
+    maxSpotBuy: r.max_spot_buy,
+    minCashSell: r.min_cash_sell,
+    minCashBuy: r.min_cash_buy,
+    minMiddleRate: r.min_middle_rate,
+    sampleCount: Number(r.sample_count ?? 0),
+    firstFetchedAt: r.first_fetched_at,
+  }));
+}
+
 /**
  * Inserts changed quotes while rejecting anomalous jumps (>25%) against the previous valid quote.
  */
