@@ -114,7 +114,7 @@ export function compute30DayLowStatus(
   currentSpotSell: number | null | undefined,
   stats: Rate30DayStats | null | undefined,
 ): Low30DayStatus {
-  const sampleCount = stats?.sampleCount ?? 0;
+  const sampleCount = stats?.spotSellCount ?? stats?.sampleCount ?? 0;
   const minSpotSell = stats?.minSpotSell ?? null;
   const maxSpotSell = stats?.maxSpotSell ?? null;
   const hasEnoughHistory = sampleCount >= 2 && minSpotSell !== null && minSpotSell > 0;

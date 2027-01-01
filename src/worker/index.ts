@@ -29,6 +29,7 @@ import {
   updateRule,
   type UpsertRuleInput,
 } from "./db/repository";
+import { parseRuleThreshold } from "./engine/evaluator";
 import { dispatchToChannel, runSyncAndEvaluate } from "./engine/sync";
 import type { WorkerEnv } from "./env";
 import {
@@ -87,14 +88,7 @@ function parseRulePayload(body: Record<string, unknown>): UpsertRuleInput {
     throw new Error("不支持的触发条件");
   }
 
-  const threshold = Number(body.threshold);
-  if (operator === "low_30d") {
-    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 10) {
-      throw new Error("30天低点容差需为 0 至 10 之间的百分比（如 0 或 0.2）");
-    }
-  } else if (!Number.isFinite(threshold) || threshold <= 0) {
-    throw new Error("目标阈值必须为大于 0 的数字");
-  }
+  const threshold = parseRuleThreshold(operator, body.threshold);
 
   const triggerMode = String(body.triggerMode ?? "cooldown") as TriggerMode;
   if (!VALID_MODES.has(triggerMode)) {

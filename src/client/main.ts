@@ -803,7 +803,7 @@ function renderDashboard(): string {
         </div>
       </div>
       ${
-        compareRows
+        state.rates.length > 0
           ? `
         <div tabindex="0" role="region" aria-labelledby="compare-table-caption" class="table-wrapper">
           <table class="data-table">
@@ -830,7 +830,10 @@ function renderDashboard(): string {
                     </tr>`
               }
             </thead>
-            <tbody id="compare-tbody">${compareRows}</tbody>
+            <tbody id="compare-tbody">${
+              compareRows ||
+              `<tr><td colspan="${state.compareMode === "spread" ? 6 : 7}" class="empty-state">未找到匹配币种</td></tr>`
+            }</tbody>
           </table>
         </div>
       `
@@ -1932,7 +1935,7 @@ function bindAppEvents(): void {
     if (tbody) {
       tbody.innerHTML =
         renderCompareTableRows() ||
-        `<tr><td colspan="7" class="empty-state">未找到匹配币种</td></tr>`;
+        `<tr><td colspan="${state.compareMode === "spread" ? 6 : 7}" class="empty-state">未找到匹配币种</td></tr>`;
       bindCurrencySelectButtons(tbody);
     }
   });

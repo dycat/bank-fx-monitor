@@ -125,17 +125,22 @@ export async function runSyncAndEvaluate(
     if (rule.operator === "low_30d") {
       const s = stats30dMap.get(`${rule.bank}:${rule.currency}`);
       if (s) {
-        sampleCount30d = s.sampleCount;
-        min30dValue =
-          rule.rateField === "spot_sell"
-            ? s.minSpotSell
-            : rule.rateField === "spot_buy"
-              ? s.minSpotBuy
-              : rule.rateField === "cash_sell"
-                ? s.minCashSell
-                : rule.rateField === "cash_buy"
-                  ? s.minCashBuy
-                  : s.minMiddleRate;
+        if (rule.rateField === "spot_sell") {
+          min30dValue = s.minSpotSell;
+          sampleCount30d = s.spotSellCount;
+        } else if (rule.rateField === "spot_buy") {
+          min30dValue = s.minSpotBuy;
+          sampleCount30d = s.spotBuyCount;
+        } else if (rule.rateField === "cash_sell") {
+          min30dValue = s.minCashSell;
+          sampleCount30d = s.cashSellCount;
+        } else if (rule.rateField === "cash_buy") {
+          min30dValue = s.minCashBuy;
+          sampleCount30d = s.cashBuyCount;
+        } else {
+          min30dValue = s.minMiddleRate;
+          sampleCount30d = s.middleRateCount;
+        }
       }
     }
 

@@ -5,7 +5,11 @@ import {
   compareBankSpreads,
   compute30DayLowStatus,
 } from "../src/shared/analytics";
-import { evaluateRuleDecision } from "../src/worker/engine/evaluator";
+import { get30DayStats } from "../src/worker/db/repository";
+import {
+  evaluateRuleDecision,
+  parseRuleThreshold,
+} from "../src/worker/engine/evaluator";
 
 const BOC_USD: FxRateQuote = {
   bank: "boc",
@@ -126,6 +130,79 @@ describe("30-day low proximity status", () => {
     expect(singleSample.isAt30dLow).toBe(false);
     expect(singleSample.isNear30dLow).toBe(false);
   });
+
+  it("uses spotSellCount instead of total row count when available", () => {
+    const sparseStats: Rate30DayStats = {
+      bank: "boc",
+      currency: "USD",
+      minSpotSell: 668.23,
+      maxSpotSell: 668.23,
+      minSpotBuy: 665.43,
+      maxSpotBuy: 665.43,
+      minCashSell: 668.23,
+      minCashBuy: 665.43,
+      minMiddleRate: 669.88,
+      sampleCount: 10,
+      spotSellCount: 1,
+      firstFetchedAt: "2026-12-10T00:00:00.000Z",
+    };
+
+    const status = compute30DayLowStatus(668.23, sparseStats);
+    expect(status.hasEnoughHistory).toBe(false);
+    expect(status.isAt30dLow).toBe(false);
+    expect(status.sampleCount).toBe(1);
+  });
+
+  it("queries and maps per-field non-null counts in get30DayStats", async () => {
+    let capturedSql = "";
+    const mockDb = {
+      prepare(sql: string) {
+        capturedSql = sql;
+        return {
+          bind() {
+            return {
+              async all() {
+                return {
+                  results: [
+                    {
+                      bank: "boc",
+                      currency: "USD",
+                      min_spot_sell: 668.0,
+                      max_spot_sell: 670.0,
+                      min_spot_buy: 665.0,
+                      max_spot_buy: 667.0,
+                      min_cash_sell: 668.0,
+                      min_cash_buy: 660.0,
+                      min_middle_rate: 669.0,
+                      sample_count: 5,
+                      spot_sell_count: 1,
+                      spot_buy_count: 5,
+                      cash_sell_count: 4,
+                      cash_buy_count: 2,
+                      middle_rate_count: 0,
+                      first_fetched_at: "2026-12-15T00:00:00.000Z",
+                    },
+                  ],
+                };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const stats = await get30DayStats(mockDb, new Date("2027-01-01T00:00:00.000Z"));
+    expect(capturedSql).toContain("COUNT(spot_sell)");
+    expect(capturedSql).toContain("COUNT(spot_buy)");
+    expect(capturedSql).toContain("COUNT(cash_sell)");
+    expect(capturedSql).toContain("COUNT(cash_buy)");
+    expect(capturedSql).toContain("COUNT(middle_rate)");
+    expect(stats[0].spotSellCount).toBe(1);
+    expect(stats[0].spotBuyCount).toBe(5);
+    expect(stats[0].cashSellCount).toBe(4);
+    expect(stats[0].cashBuyCount).toBe(2);
+    expect(stats[0].middleRateCount).toBe(0);
+  });
 });
 
 describe("Rule engine low_30d operator", () => {
@@ -185,5 +262,20 @@ describe("Rule engine low_30d operator", () => {
     });
     expect(tooFewSamples.conditionMet).toBe(false);
     expect(tooFewSamples.skipReason).toBe("missing_baseline");
+  });
+
+  it("rejects empty, null, undefined, and boolean thresholds for low_30d", () => {
+    expect(() => parseRuleThreshold("low_30d", "")).toThrow();
+    expect(() => parseRuleThreshold("low_30d", "   ")).toThrow();
+    expect(() => parseRuleThreshold("low_30d", null)).toThrow();
+    expect(() => parseRuleThreshold("low_30d", undefined)).toThrow();
+    expect(() => parseRuleThreshold("low_30d", false)).toThrow();
+    expect(() => parseRuleThreshold("low_30d", true)).toThrow();
+    expect(() => parseRuleThreshold("low_30d", -0.1)).toThrow();
+    expect(() => parseRuleThreshold("low_30d", 10.1)).toThrow();
+    expect(parseRuleThreshold("low_30d", 0)).toBe(0);
+    expect(parseRuleThreshold("low_30d", "0.2")).toBe(0.2);
+    expect(parseRuleThreshold("lte", 6.95)).toBe(6.95);
+    expect(() => parseRuleThreshold("lte", 0)).toThrow();
   });
 });

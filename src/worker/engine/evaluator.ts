@@ -5,9 +5,41 @@ import {
   type FxRateQuote,
   type MonitorRule,
   type RateField,
+  type RuleOperator,
 } from "../../shared/types";
 import type { AlertMessagePayload } from "../notifiers/types";
 import { round4 } from "../adapters/validation";
+
+export function parseRuleThreshold(
+  operator: RuleOperator,
+  raw: unknown,
+): number {
+  if (raw === null || raw === undefined || typeof raw === "boolean") {
+    throw new Error(
+      operator === "low_30d"
+        ? "30天低点容差需为 0 至 10 之间的百分比（如 0 或 0.2）"
+        : "目标阈值必须为大于 0 的数字",
+    );
+  }
+  if (typeof raw === "string" && raw.trim().length === 0) {
+    throw new Error(
+      operator === "low_30d"
+        ? "30天低点容差需为 0 至 10 之间的百分比（如 0 或 0.2）"
+        : "目标阈值必须为大于 0 的数字",
+    );
+  }
+  const threshold = Number(raw);
+  if (operator === "low_30d") {
+    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 10) {
+      throw new Error("30天低点容差需为 0 至 10 之间的百分比（如 0 或 0.2）");
+    }
+    return threshold;
+  }
+  if (!Number.isFinite(threshold) || threshold <= 0) {
+    throw new Error("目标阈值必须为大于 0 的数字");
+  }
+  return threshold;
+}
 
 export function extractRateValue(
   quote: FxRateQuote,

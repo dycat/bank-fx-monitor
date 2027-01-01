@@ -264,6 +264,11 @@ interface Stats30dRow {
   min_cash_buy: number | null;
   min_middle_rate: number | null;
   sample_count: number;
+  spot_sell_count: number;
+  spot_buy_count: number;
+  cash_sell_count: number;
+  cash_buy_count: number;
+  middle_rate_count: number;
   first_fetched_at: string | null;
 }
 
@@ -282,6 +287,11 @@ export async function get30DayStats(
     minCashBuy: number | null;
     minMiddleRate: number | null;
     sampleCount: number;
+    spotSellCount: number;
+    spotBuyCount: number;
+    cashSellCount: number;
+    cashBuyCount: number;
+    middleRateCount: number;
     firstFetchedAt: string | null;
   }>
 > {
@@ -302,6 +312,11 @@ export async function get30DayStats(
          MIN(cash_buy) AS min_cash_buy,
          MIN(middle_rate) AS min_middle_rate,
          COUNT(*) AS sample_count,
+         COUNT(spot_sell) AS spot_sell_count,
+         COUNT(spot_buy) AS spot_buy_count,
+         COUNT(cash_sell) AS cash_sell_count,
+         COUNT(cash_buy) AS cash_buy_count,
+         COUNT(middle_rate) AS middle_rate_count,
          MIN(fetched_at) AS first_fetched_at
        FROM fx_rates
        WHERE fetched_at >= ?
@@ -321,6 +336,11 @@ export async function get30DayStats(
     minCashBuy: r.min_cash_buy,
     minMiddleRate: r.min_middle_rate,
     sampleCount: Number(r.sample_count ?? 0),
+    spotSellCount: Number(r.spot_sell_count ?? 0),
+    spotBuyCount: Number(r.spot_buy_count ?? 0),
+    cashSellCount: Number(r.cash_sell_count ?? 0),
+    cashBuyCount: Number(r.cash_buy_count ?? 0),
+    middleRateCount: Number(r.middle_rate_count ?? 0),
     firstFetchedAt: r.first_fetched_at,
   }));
 }

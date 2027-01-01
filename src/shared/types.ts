@@ -192,5 +192,10 @@ export interface Rate30DayStats {
   minCashBuy: number | null;
   minMiddleRate: number | null;
   sampleCount: number;
+  spotSellCount?: number;
+  spotBuyCount?: number;
+  cashSellCount?: number;
+  cashBuyCount?: number;
+  middleRateCount?: number;
   firstFetchedAt: string | null;
 }
