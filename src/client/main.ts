@@ -222,12 +222,11 @@ function renderAuthScreen(): string {
     return `
       <main class="auth-screen">
         <section class="auth-card" aria-labelledby="setup-title">
-          <h1 id="setup-title">认证尚未配置</h1>
-          <p>为保护监控规则与推送凭据，系统默认开启强认证（Fail-Closed）。请任选以下方式完成配置后刷新：</p>
-          <p class="setup-label">方式 1（推荐）：Cloudflare Access</p>
+          <h1 id="setup-title">认证未配置</h1>
+          <p class="setup-label">Cloudflare Access</p>
           <div class="code-block">CF_ACCESS_TEAM_DOMAIN=https://&lt;your-team&gt;.cloudflareaccess.com
 CF_ACCESS_AUD=&lt;your-application-aud-tag&gt;</div>
-          <p class="setup-label">方式 2：内置管理密码</p>
+          <p class="setup-label">管理密码</p>
           <div class="code-block">npx wrangler secret put ADMIN_PASSWORD --name bank-fx-monitor
 npx wrangler secret put ENCRYPTION_KEY --name bank-fx-monitor</div>
         </section>
@@ -239,9 +238,9 @@ npx wrangler secret put ENCRYPTION_KEY --name bank-fx-monitor</div>
     return `
       <main class="auth-screen">
         <section class="auth-card" aria-labelledby="access-title">
-          <h1 id="access-title">请通过 Cloudflare Access 登录</h1>
-          <p>当前实例已启用 Cloudflare Access 零信任认证，但未检测到有效 JWT。请确认域名已接入 Access 后重试。</p>
-          <button type="button" class="btn btn-primary" id="btn-reload-access">重新验证</button>
+          <h1 id="access-title">Cloudflare Access</h1>
+          <p>未检测到有效会话</p>
+          <button type="button" class="btn btn-primary" id="btn-reload-access">重试</button>
         </section>
       </main>
     `;
@@ -251,7 +250,6 @@ npx wrangler secret put ENCRYPTION_KEY --name bank-fx-monitor</div>
     <main class="auth-screen">
       <section class="auth-card" aria-labelledby="login-title">
         <h1 id="login-title">银行结售汇价格监控</h1>
-        <p>中国银行 · 兴业银行 · 兴业寰宇人生卡</p>
         <form id="login-form" class="form-stack" method="post" novalidate>
           <div class="field">
             <label for="admin-password">管理密码 <span aria-hidden="true">*</span></label>
@@ -379,18 +377,15 @@ function renderLow30DayStrip(): string {
     `;
   }
 
-  const hintText =
-    maxSamples < 2
-      ? "30 天低点监控已开启，系统正在累积历史波动样本（≥2 次变动后自动触发低点识别）。"
-      : "当前常用币种均高于近 30 天购汇低点 0.20% 以上，可设置自动低点提醒规则。";
+  const hintText = maxSamples < 2 ? "样本累积中" : "暂无低点币种";
 
   return `
     <section class="low30-strip low30-strip-muted" aria-label="30天低点状态">
       <div class="low30-head">
-        <span>30天低点监控</span>
+        <span>30天低点</span>
         <span class="field-hint">${hintText}</span>
       </div>
-      <button type="button" class="btn btn-sm" id="btn-quick-low30-rule">设 30 天低点提醒</button>
+      <button type="button" class="btn btn-sm" id="btn-quick-low30-rule">设低点提醒</button>
     </section>
   `;
 }
@@ -618,18 +613,15 @@ function renderDashboard(): string {
       ? `
         <section class="section" aria-labelledby="spread-title">
           <div class="section-header">
-            <div>
-              <h2 id="spread-title">${escapeHtml(selName)} (${escapeHtml(selCode)}) 换汇点差比较</h2>
-              <p class="section-subtitle">买卖点差 = 现汇卖出价 − 现汇买入价；单边成本指购汇或结汇相对中间价的隐性点差费用（按每 10,000 ${escapeHtml(selCode)} 计）</p>
-            </div>
+            <h2 id="spread-title">${escapeHtml(selName)} (${escapeHtml(selCode)}) 点差比较</h2>
           </div>
           <div class="spread-list">
             <div class="spread-row spread-row-head" aria-hidden="true">
-              <span>银行渠道</span>
-              <span>点差宽度（${unitLabel} / 点差率）</span>
-              <span class="spread-num-col">单边成本 / 万外币</span>
-              <span class="spread-num-col">往返成本 / 万外币</span>
-              <span class="spread-num-col">对比最高点差省</span>
+              <span>渠道</span>
+              <span>点差（${unitLabel}）</span>
+              <span class="spread-num-col">单边 / 万外币</span>
+              <span class="spread-num-col">往返 / 万外币</span>
+              <span class="spread-num-col">较最宽省</span>
             </div>
             ${spreadComparisons
               .map((item) => {
@@ -640,33 +632,30 @@ function renderDashboard(): string {
                 );
                 const savingsText =
                   item.oneWaySavingsVsWorstPer10k > 0
-                    ? `单边省 ¥${item.oneWaySavingsVsWorstPer10k.toFixed(2)}`
-                    : "基准（最宽）";
+                    ? `¥${item.oneWaySavingsVsWorstPer10k.toFixed(2)}`
+                    : "基准";
                 return `
                   <div class="spread-row">
                     <div class="spread-bank">
                       <span>${escapeHtml(BANKS[item.bank].name)}</span>
-                      ${item.isLowestSpread ? `<span class="tag tag-positive">最低点差</span>` : ""}
+                      ${item.isLowestSpread ? `<span class="tag tag-positive">最低</span>` : ""}
                     </div>
                     <div class="spread-bar-cell">
                       <div class="num">
                         <strong>${spreadVal}</strong>
-                        <span class="field-hint"> · ${item.metrics.spreadPct.toFixed(2)}% (${item.metrics.spreadBps.toFixed(0)} bps)</span>
+                        <span class="field-hint"> · ${item.metrics.spreadPct.toFixed(2)}%</span>
                       </div>
                       <div class="spread-bar-track" aria-hidden="true">
                         <div class="spread-bar-fill ${item.isLowestSpread ? "spread-bar-fill-best" : ""}" style="inline-size:${item.relativeWidthPct}%"></div>
                       </div>
                     </div>
-                    <div class="spread-num-col num" data-label="单边成本 / 万外币">¥${item.metrics.oneWayCostPer10k.toFixed(2)}</div>
-                    <div class="spread-num-col num" data-label="往返成本 / 万外币">¥${item.metrics.roundTripCostPer10k.toFixed(2)}</div>
-                    <div class="spread-num-col num ${item.isLowestSpread && item.oneWaySavingsVsWorstPer10k > 0 ? "best-cell" : ""}" data-label="对比最宽点差">${savingsText}</div>
+                    <div class="spread-num-col num" data-label="单边 / 万外币">¥${item.metrics.oneWayCostPer10k.toFixed(2)}</div>
+                    <div class="spread-num-col num" data-label="往返 / 万外币">¥${item.metrics.roundTripCostPer10k.toFixed(2)}</div>
+                    <div class="spread-num-col num ${item.isLowestSpread && item.oneWaySavingsVsWorstPer10k > 0 ? "best-cell" : ""}" data-label="较最宽省">${savingsText}</div>
                   </div>
                 `;
               })
               .join("")}
-          </div>
-          <div class="spread-note">
-            注：兴业寰宇人生卡按兴业标准挂牌价的 5 折购汇/结汇交易费率测算，实际成交请以兴业手机银行下单页为准。
           </div>
         </section>
       `
@@ -694,10 +683,7 @@ function renderDashboard(): string {
 
     <section class="section" aria-labelledby="focus-currency-title">
       <div class="section-header">
-        <div>
-          <h2 id="focus-currency-title">${escapeHtml(selName)} (${escapeHtml(selCode)}) 三渠道实时结售汇</h2>
-          <p class="section-subtitle">计价基准：${unitLabel}兑人民币 · 绿色标注同币种最优价</p>
-        </div>
+        <h2 id="focus-currency-title">${escapeHtml(selName)} (${escapeHtml(selCode)})</h2>
         <div class="segmented" role="group" aria-label="计价单位切换">
           <button type="button" data-unit="1" aria-pressed="${state.unitDivisor === 1}">每 100 外币</button>
           <button type="button" data-unit="100" aria-pressed="${state.unitDivisor === 100}">每 1 外币</button>
@@ -726,10 +712,7 @@ function renderDashboard(): string {
 
     <section class="section" aria-labelledby="chart-title">
       <div class="section-header">
-        <div>
-          <h2 id="chart-title">${escapeHtml(BANKS[state.chartBank].name)} · ${escapeHtml(selCode)} 历史走势</h2>
-          <p class="section-subtitle">叠加 30 日购汇低点参考线与已启用的规则目标线</p>
-        </div>
+        <h2 id="chart-title">${escapeHtml(BANKS[state.chartBank].name)} · ${escapeHtml(selCode)}</h2>
         <div class="chart-controls">
           <div class="segmented" role="group" aria-label="走势图银行切换">
             ${BANK_LIST.map(
@@ -757,19 +740,19 @@ function renderDashboard(): string {
       <div class="section-body">
         <div class="chart-summary">
           <div class="chart-stat">
-            <span class="chart-stat-label">最新汇卖（购汇）</span>
+            <span class="chart-stat-label">最新汇卖</span>
             <span class="chart-stat-val num">${formatRateFixed(chartQuote?.spotSell, state.unitDivisor, dec)}</span>
           </div>
           <div class="chart-stat">
-            <span class="chart-stat-label">30日最低汇卖</span>
+            <span class="chart-stat-label">30日最低</span>
             <span class="chart-stat-val num best-cell">${formatRateFixed(chartStats?.minSpotSell, state.unitDivisor, dec)}</span>
           </div>
           <div class="chart-stat">
-            <span class="chart-stat-label">30日最高汇卖</span>
+            <span class="chart-stat-label">30日最高</span>
             <span class="chart-stat-val num">${formatRateFixed(chartStats?.maxSpotSell, state.unitDivisor, dec)}</span>
           </div>
           <div class="chart-stat">
-            <span class="chart-stat-label">当前买卖点差</span>
+            <span class="chart-stat-label">买卖点差</span>
             <span class="chart-stat-val num">${chartSpread ? `${formatRateFixed(chartSpread.bidAskSpread, state.unitDivisor, dec)} (${chartSpread.spreadPct.toFixed(2)}%)` : "—"}</span>
           </div>
         </div>
@@ -779,10 +762,7 @@ function renderDashboard(): string {
 
     <section class="section" aria-labelledby="compare-heading">
       <div class="section-header">
-        <div>
-          <h2 id="compare-heading">全币种多行比价</h2>
-          <p class="section-subtitle">点击币种切换上方详情、点差比较与走势图</p>
-        </div>
+        <h2 id="compare-heading">全币种对比</h2>
         <div class="table-toolbar">
           <div class="segmented" role="group" aria-label="比价表视图切换">
             <button type="button" data-compare-mode="rates" aria-pressed="${state.compareMode === "rates"}">牌价对比</button>
@@ -906,10 +886,7 @@ function renderRulesPage(): string {
   return `
     <section class="section" aria-labelledby="rules-heading">
       <div class="section-header">
-        <div>
-          <h2 id="rules-heading">结售汇监控规则</h2>
-          <p class="section-subtitle">支持固定价格阈值、24h 涨跌幅与「触及 30 天低点」自动提醒，每 5 分钟自动评估。</p>
-        </div>
+        <h2 id="rules-heading">监控规则</h2>
         <button type="button" class="btn btn-primary" id="btn-new-rule">+ 新增规则</button>
       </div>
       ${
@@ -920,11 +897,11 @@ function renderRulesPage(): string {
             <caption id="rules-table-caption">监控规则列表</caption>
             <thead>
               <tr>
-                <th scope="col">规则名称</th>
-                <th scope="col">监控条件</th>
-                <th scope="col">防骚扰策略</th>
-                <th scope="col">推送通道</th>
-                <th scope="col">状态 / 上次触发</th>
+                <th scope="col">规则</th>
+                <th scope="col">条件</th>
+                <th scope="col">策略</th>
+                <th scope="col">通道</th>
+                <th scope="col">状态</th>
                 <th scope="col">操作</th>
               </tr>
             </thead>
@@ -932,7 +909,7 @@ function renderRulesPage(): string {
           </table>
         </div>
       `
-          : `<div class="empty-state">暂无监控规则。点击「新增规则」设置目标价或 30 天低点预警。</div>`
+          : `<div class="empty-state">暂无监控规则</div>`
       }
     </section>
   `;
@@ -944,17 +921,17 @@ function renderChannelsPage(): string {
       let summary = "";
       if (ch.type === "bark") {
         const cfg = ch.config as BarkChannelConfig;
-        summary = `${cfg.serverUrl} · 分组 ${cfg.group || "FX-Monitor"}`;
+        summary = `${cfg.serverUrl} · ${cfg.group || "FX-Monitor"}`;
       } else if (ch.type === "notify_hub") {
         const cfg = ch.config as NotifyHubChannelConfig;
         const target =
           cfg.mode === "http" && cfg.serverUrl
             ? cfg.serverUrl
-            : "Service Binding (内网)";
-        summary = `${target} · topic ${cfg.topic}`;
+            : "Service Binding";
+        summary = `${target} · ${cfg.topic}`;
       } else {
         const cfg = ch.config as SmtpChannelConfig;
-        summary = `${cfg.host}:${cfg.port} (${cfg.secureMode === "starttls" ? "STARTTLS" : "TLS"}) → ${cfg.to.join(", ")}`;
+        summary = `${cfg.host}:${cfg.port} → ${cfg.to.join(", ")}`;
       }
 
       const typeLabel =
@@ -979,11 +956,10 @@ function renderChannelsPage(): string {
             <div>${escapeHtml(ch.name)}</div>
             <span class="tag">${typeLabel}</span>
           </th>
-          <td data-label="目标配置">
+          <td data-label="配置">
             <div class="num break-anywhere">${escapeHtml(summary)}</div>
-            <div class="field-hint">凭据：${escapeHtml(ch.secretHint)}</div>
           </td>
-          <td data-label="状态 / 测试">
+          <td data-label="状态">
             <div class="action-group">
               <span class="tag ${ch.enabled ? "tag-positive" : ""}">${ch.enabled ? "启用" : "停用"}</span>
               ${testTag}
@@ -993,7 +969,7 @@ function renderChannelsPage(): string {
           <td data-label="操作">
             <div class="action-group">
               <button type="button" class="btn btn-sm" data-test-channel="${escapeHtml(ch.id)}" ${isTesting ? "disabled" : ""}>
-                ${isTesting ? "发送中..." : "测试推送"}
+                ${isTesting ? "发送中..." : "测试"}
               </button>
               <button type="button" class="btn btn-sm" data-edit-channel="${escapeHtml(ch.id)}">编辑</button>
               <button type="button" class="btn btn-sm btn-danger" data-delete-channel="${escapeHtml(ch.id)}">删除</button>
@@ -1007,10 +983,7 @@ function renderChannelsPage(): string {
   return `
     <section class="section" aria-labelledby="channels-heading">
       <div class="section-header">
-        <div>
-          <h2 id="channels-heading">推送通道（Bark / SMTP / notify-hub）</h2>
-          <p class="section-subtitle">凭据采用 AES-256-GCM 加密存储；推荐使用 notify-hub 复用 Bark 加密、APNs 与消息归档；SMTP 请使用 465 (TLS) 或 587 (STARTTLS)。</p>
-        </div>
+        <h2 id="channels-heading">推送通道</h2>
         <button type="button" class="btn btn-primary" id="btn-new-channel">+ 新增通道</button>
       </div>
       ${
@@ -1021,9 +994,9 @@ function renderChannelsPage(): string {
             <caption id="channels-table-caption">推送通道列表</caption>
             <thead>
               <tr>
-                <th scope="col">名称 / 类型</th>
-                <th scope="col">目标配置</th>
-                <th scope="col">状态 / 测试</th>
+                <th scope="col">名称</th>
+                <th scope="col">目标</th>
+                <th scope="col">状态</th>
                 <th scope="col">操作</th>
               </tr>
             </thead>
@@ -1031,7 +1004,7 @@ function renderChannelsPage(): string {
           </table>
         </div>
       `
-          : `<div class="empty-state">尚未配置推送通道。支持官方/自建 Bark 与标准 SMTP 邮箱。</div>`
+          : `<div class="empty-state">暂无推送通道</div>`
       }
     </section>
   `;
@@ -1054,7 +1027,7 @@ function renderLogsPage(): string {
           <td data-label="银行 / 币种">${escapeHtml(BANKS[log.bank].shortName)} · ${escapeHtml(log.currency)}</td>
           <td data-label="口径 / 数值">
             <div>${escapeHtml(RATE_FIELD_LABELS[log.rateField])}</div>
-            <div class="num"><strong>${log.actualValue}</strong> / 阈值 ${log.threshold}</div>
+            <div class="num"><strong>${log.actualValue}</strong> / ${log.threshold}</div>
           </td>
           <td data-label="通道">${escapeHtml(log.channelName || "—")}</td>
           <td data-label="状态">
@@ -1069,10 +1042,7 @@ function renderLogsPage(): string {
   return `
     <section class="section" aria-labelledby="logs-heading">
       <div class="section-header">
-        <div>
-          <h2 id="logs-heading">告警日志</h2>
-          <p class="section-subtitle">最近 100 条规则触发与推送投递记录</p>
-        </div>
+        <h2 id="logs-heading">告警日志</h2>
       </div>
       ${
         state.logs.length
@@ -1086,7 +1056,7 @@ function renderLogsPage(): string {
                 <th scope="col">规则</th>
                 <th scope="col">银行 / 币种</th>
                 <th scope="col">口径 / 数值</th>
-                <th scope="col">推送通道</th>
+                <th scope="col">通道</th>
                 <th scope="col">状态</th>
               </tr>
             </thead>
@@ -1094,7 +1064,7 @@ function renderLogsPage(): string {
           </table>
         </div>
       `
-          : `<div class="empty-state">暂无告警触发记录。</div>`
+          : `<div class="empty-state">暂无告警记录</div>`
       }
     </section>
   `;
@@ -1105,7 +1075,7 @@ function renderApp(): void {
   if (!root) return;
 
   if (state.loading) {
-    root.innerHTML = `<main class="auth-screen"><p class="field-hint">正在加载结售汇监控数据...</p></main>`;
+    root.innerHTML = `<main class="auth-screen"><p class="field-hint">加载中...</p></main>`;
     return;
   }
 
@@ -1117,9 +1087,9 @@ function renderApp(): void {
 
   const identityLabel =
     state.auth.method === "cloudflare_access"
-      ? `Access · ${state.auth.email || "已认证"}`
+      ? state.auth.email || "Access"
       : state.auth.method === "dev_bypass"
-        ? "本地开发"
+        ? "Dev"
         : "管理员";
 
   const content =
@@ -1136,7 +1106,6 @@ function renderApp(): void {
       <header class="topbar">
         <div class="brand">
           <h1>银行结售汇价格监控</h1>
-          <p class="brand-sub">中行 · 兴业 · 兴业寰宇人生卡（5 折点差）</p>
         </div>
         <div class="topbar-actions">
           <span class="identity-text">${escapeHtml(identityLabel)}</span>
@@ -1302,12 +1271,12 @@ function openRuleDialog(
     <form id="rule-form" class="form-stack" method="post" novalidate>
       <div class="field">
         <label for="rule-name">规则名称 <span aria-hidden="true">*</span></label>
-        <input id="rule-name" name="name" type="text" required maxlength="80" autofocus value="${escapeHtml(initialName)}" placeholder="例如：兴业寰宇 USD 触及 30 天低点" />
+        <input id="rule-name" name="name" type="text" required maxlength="80" autofocus value="${escapeHtml(initialName)}" placeholder="兴业寰宇 USD 低点" />
       </div>
 
       <div class="form-grid">
         <div class="field">
-          <label for="rule-bank">银行渠道</label>
+          <label for="rule-bank">银行</label>
           <select id="rule-bank" name="bank">
             ${BANK_LIST.map((b) => `<option value="${b.code}" ${b.code === initialBank ? "selected" : ""}>${escapeHtml(b.name)}</option>`).join("")}
           </select>
@@ -1349,12 +1318,12 @@ function openRuleDialog(
 
       <div class="form-grid">
         <div class="field">
-          <label for="rule-threshold" id="rule-threshold-label">目标阈值（按 100 外币）<span aria-hidden="true">*</span></label>
-          <input id="rule-threshold" name="threshold" type="text" inputmode="decimal" required value="${escapeHtml(initialThreshold)}" placeholder="例如 668.50" />
-          <span class="field-hint" id="rule-threshold-hint"></span>
+          <label for="rule-threshold" id="rule-threshold-label">阈值 / 100 <span aria-hidden="true">*</span></label>
+          <input id="rule-threshold" name="threshold" type="text" inputmode="decimal" required value="${escapeHtml(initialThreshold)}" placeholder="668.50" />
+          <span class="field-hint" id="rule-threshold-hint" hidden></span>
         </div>
         <div class="field">
-          <label for="rule-cooldown">冷却时间（分钟）</label>
+          <label for="rule-cooldown">冷却（分钟）</label>
           <input id="rule-cooldown" name="cooldownMinutes" type="text" inputmode="numeric" required value="${String(existing?.cooldownMinutes ?? 60)}" />
         </div>
       </div>
@@ -1364,31 +1333,31 @@ function openRuleDialog(
         <div class="choice-row">
           <label class="choice-item">
             <input type="radio" name="triggerMode" value="cooldown" ${initialMode === "cooldown" ? "checked" : ""} />
-            <span>冷却重复提醒</span>
+            <span>冷却重复</span>
           </label>
           <label class="choice-item">
             <input type="radio" name="triggerMode" value="edge" ${initialMode === "edge" ? "checked" : ""} />
-            <span>边缘穿越触发（仅穿越瞬间提醒一次）</span>
+            <span>边缘穿越</span>
           </label>
         </div>
       </fieldset>
 
       <fieldset class="group-box">
-        <legend>静默时段（可选，北京时间）</legend>
+        <legend>静默时段</legend>
         <div class="form-grid">
           <div class="field">
-            <label for="rule-quiet-start">开始时间</label>
+            <label for="rule-quiet-start">开始</label>
             <input id="rule-quiet-start" name="quietStart" type="time" value="${escapeHtml(existing?.quietStart ?? "")}" />
           </div>
           <div class="field">
-            <label for="rule-quiet-end">结束时间</label>
+            <label for="rule-quiet-end">结束</label>
             <input id="rule-quiet-end" name="quietEnd" type="time" value="${escapeHtml(existing?.quietEnd ?? "")}" />
           </div>
         </div>
       </fieldset>
 
       <fieldset class="group-box">
-        <legend>绑定推送通道</legend>
+        <legend>推送通道</legend>
         ${
           state.channels.length
             ? `<div class="choice-row">
@@ -1397,26 +1366,26 @@ function openRuleDialog(
                     (ch) => `
                   <label class="choice-item">
                     <input type="checkbox" name="channelIds" value="${escapeHtml(ch.id)}" ${selectedChannelIds.has(ch.id) ? "checked" : ""} />
-                    <span>${escapeHtml(ch.name)} (${ch.type.toUpperCase()})</span>
+                    <span>${escapeHtml(ch.name)}</span>
                   </label>
                 `,
                   )
                   .join("")}
               </div>`
-            : `<p class="field-hint">尚未配置推送通道，请先前往「推送通道」添加 Bark 或 SMTP。</p>`
+            : `<p class="field-hint">请先添加推送通道</p>`
         }
       </fieldset>
 
       <label class="choice-item">
         <input type="checkbox" name="enabled" ${existing ? (existing.enabled ? "checked" : "") : "checked"} />
-        <span>立即启用此规则</span>
+        <span>启用</span>
       </label>
 
       <div id="rule-form-error" class="field-error" role="alert"></div>
 
       <div class="dialog-actions">
         <button type="button" class="btn" id="rule-cancel">取消</button>
-        <button type="submit" class="btn btn-primary" id="rule-save">保存规则</button>
+        <button type="submit" class="btn btn-primary" id="rule-save">保存</button>
       </div>
     </form>
   `;
@@ -1434,7 +1403,7 @@ function openRuleDialog(
     dialog.querySelector<HTMLSelectElement>("#rule-currency")!;
   const opSelect = dialog.querySelector<HTMLSelectElement>("#rule-operator")!;
   const thresholdLabel = dialog.querySelector("#rule-threshold-label")!;
-  const thresholdHint = dialog.querySelector("#rule-threshold-hint")!;
+  const thresholdHint = dialog.querySelector<HTMLElement>("#rule-threshold-hint")!;
   const thresholdInput =
     dialog.querySelector<HTMLInputElement>("#rule-threshold")!;
   const refEl = dialog.querySelector("#rule-live-ref")!;
@@ -1442,22 +1411,19 @@ function openRuleDialog(
   const updateOperatorHints = () => {
     const op = opSelect.value as RuleOperator;
     if (op === "low_30d") {
-      thresholdLabel.innerHTML =
-        '容差百分比 (%) <span aria-hidden="true">*</span>';
-      thresholdHint.textContent =
-        "填 0 表示触及或跌破 30 天低点；填 0.2 表示距离低点 0.2% 内即提醒";
+      thresholdLabel.innerHTML = '容差 % <span aria-hidden="true">*</span>';
+      thresholdHint.hidden = true;
       thresholdInput.placeholder = "0 或 0.2";
       if (!thresholdInput.value) thresholdInput.value = "0.1";
     } else if (op === "pct_up" || op === "pct_down") {
-      thresholdLabel.innerHTML =
-        '24h 变动幅度 (%) <span aria-hidden="true">*</span>';
-      thresholdHint.textContent = "例如 0.5 表示 24 小时波动达到 0.5%";
-      thresholdInput.placeholder = "例如 0.5";
+      thresholdLabel.innerHTML = '24h 波动 % <span aria-hidden="true">*</span>';
+      thresholdHint.hidden = true;
+      thresholdInput.placeholder = "0.5";
     } else {
       thresholdLabel.innerHTML =
-        '目标阈值（每 100 外币）<span aria-hidden="true">*</span>';
-      thresholdHint.textContent = "";
-      thresholdInput.placeholder = "例如 668.50";
+        '阈值 / 100 <span aria-hidden="true">*</span>';
+      thresholdHint.hidden = true;
+      thresholdInput.placeholder = "668.50";
     }
   };
 
@@ -1465,10 +1431,10 @@ function openRuleDialog(
     const q = findQuote(bankSelect.value as BankCode, currencySelect.value);
     const s = findStats30d(bankSelect.value as BankCode, currencySelect.value);
     if (q) {
-      const lowTxt = s?.minSpotSell ? ` · 30日最低汇卖 ${s.minSpotSell}` : "";
-      refEl.textContent = `当前参考（每100外币）：汇买 ${q.spotBuy ?? "—"} · 汇卖 ${q.spotSell ?? "—"}${lowTxt}`;
+      const lowTxt = s?.minSpotSell ? ` · 30d最低 ${s.minSpotSell}` : "";
+      refEl.textContent = `汇买 ${q.spotBuy ?? "—"} · 汇卖 ${q.spotSell ?? "—"}${lowTxt}`;
     } else {
-      refEl.textContent = "当前暂无该银行该币种的历史快照";
+      refEl.textContent = "";
     }
   };
 
@@ -1532,99 +1498,153 @@ function openChannelDialog(existing?: NotificationChannelView): void {
   const body = document.getElementById("channel-dialog-body");
   if (!dialog || !body) return;
 
+  type ChannelDrafts = {
+    name: string;
+    enabled: boolean;
+    notify_hub: NotifyHubChannelConfig;
+    bark: BarkChannelConfig;
+    smtp: SmtpChannelConfig;
+    secrets: Record<ChannelType, string>;
+  };
+
   let currentType: ChannelType = existing?.type ?? "notify_hub";
-  const barkCfg =
-    existing?.type === "bark"
-      ? (existing.config as BarkChannelConfig)
-      : {
-          serverUrl: "https://api.day.app",
-          group: "FX-Monitor",
-          level: "active" as const,
-        };
-  const smtpCfg =
-    existing?.type === "smtp"
-      ? (existing.config as SmtpChannelConfig)
-      : {
-          host: "",
-          port: 465,
-          secureMode: "implicit_tls" as const,
-          username: "",
-          from: "",
-          to: [],
-        };
-  const nhCfg: NotifyHubChannelConfig =
-    existing?.type === "notify_hub"
-      ? (existing.config as NotifyHubChannelConfig)
-      : {
-          mode: "service_binding",
-          serverUrl: "",
-          topic: "fx-monitor",
-          topicName: "银行结售汇监控",
-          level: "normal",
-          waitForDispatch: true,
-        };
+  const CHANNEL_TABS: Array<{ type: ChannelType; label: string }> = [
+    { type: "notify_hub", label: "notify-hub" },
+    { type: "bark", label: "Bark" },
+    { type: "smtp", label: "SMTP" },
+  ];
 
-  body.innerHTML = `
-    <div class="dialog-header">
-      <h1 id="channel-dialog-title">${existing ? "编辑推送通道" : "新增推送通道"}</h1>
-      <button type="button" class="btn btn-ghost btn-sm" id="ch-close-x" aria-label="关闭弹窗">关闭</button>
-    </div>
-    <form id="channel-form" class="form-stack" method="post" novalidate>
-      <div class="field">
-        <label for="ch-name">通道名称 <span aria-hidden="true">*</span></label>
-        <input id="ch-name" name="name" type="text" required maxlength="60" autofocus value="${escapeHtml(existing?.name ?? "")}" placeholder="例如：notify-hub、iPhone Bark 或 QQ 邮箱" />
-      </div>
+  const drafts: ChannelDrafts = {
+    name: existing?.name ?? "",
+    enabled: existing ? existing.enabled : true,
+    notify_hub:
+      existing?.type === "notify_hub"
+        ? { ...(existing.config as NotifyHubChannelConfig) }
+        : {
+            mode: "service_binding",
+            serverUrl: "",
+            topic: "fx-monitor",
+            topicName: "",
+            level: "normal",
+            waitForDispatch: true,
+          },
+    bark:
+      existing?.type === "bark"
+        ? { ...(existing.config as BarkChannelConfig) }
+        : {
+            serverUrl: "https://api.day.app",
+            group: "FX-Monitor",
+            level: "active",
+            sound: "",
+          },
+    smtp:
+      existing?.type === "smtp"
+        ? {
+            ...(existing.config as SmtpChannelConfig),
+            to: [...(existing.config as SmtpChannelConfig).to],
+          }
+        : {
+            host: "",
+            port: 465,
+            secureMode: "implicit_tls",
+            username: "",
+            from: "",
+            to: [],
+          },
+    secrets: {
+      notify_hub: "",
+      bark: "",
+      smtp: "",
+    },
+  };
 
-      <fieldset class="group-box">
-        <legend>通道类型</legend>
-        <div class="choice-row">
-          <label class="choice-item">
-            <input type="radio" name="type" value="notify_hub" ${currentType === "notify_hub" ? "checked" : ""} ${existing ? "disabled" : ""} />
-            <span>notify-hub（复用 Bark 加密 / APNs）</span>
-          </label>
-          <label class="choice-item">
-            <input type="radio" name="type" value="bark" ${currentType === "bark" ? "checked" : ""} ${existing ? "disabled" : ""} />
-            <span>Bark 直连</span>
-          </label>
-          <label class="choice-item">
-            <input type="radio" name="type" value="smtp" ${currentType === "smtp" ? "checked" : ""} ${existing ? "disabled" : ""} />
-            <span>SMTP 邮件</span>
-          </label>
-        </div>
-      </fieldset>
+  const captureCurrentDraft = () => {
+    const form = dialog.querySelector<HTMLFormElement>("#channel-form");
+    if (!form) return;
+    const fd = new FormData(form);
+    drafts.name = String(fd.get("name") ?? "");
+    drafts.enabled = fd.get("enabled") === "on";
+    if (currentType === "notify_hub") {
+      drafts.notify_hub.mode =
+        String(fd.get("nhMode") ?? drafts.notify_hub.mode) === "http"
+          ? "http"
+          : "service_binding";
+      if (fd.has("nhServerUrl")) {
+        drafts.notify_hub.serverUrl = String(fd.get("nhServerUrl") ?? "");
+      }
+      drafts.notify_hub.topic = String(fd.get("nhTopic") ?? "");
+      drafts.notify_hub.topicName = String(fd.get("nhTopicName") ?? "");
+      drafts.notify_hub.level = String(
+        fd.get("nhLevel") ?? "normal",
+      ) as NotifyHubChannelConfig["level"];
+      drafts.notify_hub.waitForDispatch = fd.get("nhWaitForDispatch") === "on";
+      drafts.secrets.notify_hub = String(fd.get("nhSecret") ?? "");
+    } else if (currentType === "bark") {
+      drafts.bark.serverUrl = String(fd.get("barkServerUrl") ?? "");
+      drafts.bark.group = String(fd.get("barkGroup") ?? "");
+      drafts.bark.level = String(
+        fd.get("barkLevel") ?? "active",
+      ) as BarkChannelConfig["level"];
+      drafts.bark.sound = String(fd.get("barkSound") ?? "");
+      drafts.secrets.bark = String(fd.get("barkSecret") ?? "");
+    } else {
+      drafts.smtp.host = String(fd.get("smtpHost") ?? "");
+      drafts.smtp.port = Number(fd.get("smtpPort") ?? 465) || 465;
+      drafts.smtp.secureMode =
+        String(fd.get("smtpSecureMode") ?? "implicit_tls") === "starttls"
+          ? "starttls"
+          : "implicit_tls";
+      drafts.smtp.username = String(fd.get("smtpUsername") ?? "");
+      drafts.smtp.from = String(fd.get("smtpFrom") ?? "");
+      drafts.smtp.to = String(fd.get("smtpTo") ?? "")
+        .split(/[,;\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      drafts.secrets.smtp = String(fd.get("smtpSecret") ?? "");
+    }
+  };
 
-      <div id="notify-hub-fields" class="form-stack" ${currentType === "notify_hub" ? "" : "hidden"}>
-        <fieldset class="group-box">
-          <legend>调用方式</legend>
-          <div class="choice-row">
-            <label class="choice-item">
-              <input type="radio" name="nhMode" value="service_binding" ${nhCfg.mode !== "http" ? "checked" : ""} />
-              <span>Service Binding（推荐，内网直连）</span>
-            </label>
-            <label class="choice-item">
-              <input type="radio" name="nhMode" value="http" ${nhCfg.mode === "http" ? "checked" : ""} />
-              <span>HTTP URL</span>
-            </label>
-          </div>
-        </fieldset>
-        <div class="field" id="nh-url-field" ${nhCfg.mode === "http" ? "" : "hidden"}>
-          <label for="nh-url">notify-hub Server URL <span aria-hidden="true">*</span></label>
-          <input id="nh-url" name="nhServerUrl" type="url" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(nhCfg.serverUrl ?? "")}" placeholder="https://notify.example.com" />
-        </div>
+  const renderChannelFields = (type: ChannelType): string => {
+    const reqMark = existing ? "" : ' <span aria-hidden="true">*</span>';
+    const secretPlaceholder = existing ? "已加密，留空不修改" : "";
+    if (type === "notify_hub") {
+      const cfg = drafts.notify_hub;
+      return `
         <div class="form-grid">
           <div class="field">
-            <label for="nh-topic">Topic Slug <span aria-hidden="true">*</span></label>
-            <input id="nh-topic" name="nhTopic" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(nhCfg.topic)}" placeholder="fx-monitor" />
+            <label for="ch-name">名称 <span aria-hidden="true">*</span></label>
+            <input id="ch-name" name="name" type="text" required maxlength="60" value="${escapeHtml(drafts.name)}" placeholder="notify-hub" />
           </div>
           <div class="field">
-            <label for="nh-topic-name">Topic 显示名（可选）</label>
-            <input id="nh-topic-name" name="nhTopicName" type="text" value="${escapeHtml(nhCfg.topicName ?? "")}" placeholder="银行结售汇监控" />
+            <label for="nh-mode">连接方式</label>
+            <select id="nh-mode" name="nhMode">
+              <option value="service_binding" ${cfg.mode !== "http" ? "selected" : ""}>Service Binding</option>
+              <option value="http" ${cfg.mode === "http" ? "selected" : ""}>HTTPS URL</option>
+            </select>
+          </div>
+        </div>
+        ${
+          cfg.mode === "http"
+            ? `<div class="field">
+                <label for="nh-url">HTTPS URL <span aria-hidden="true">*</span></label>
+                <input id="nh-url" name="nhServerUrl" type="url" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(cfg.serverUrl ?? "")}" placeholder="https://notify.example.com" />
+              </div>`
+            : ""
+        }
+        <div class="form-grid">
+          <div class="field">
+            <label for="nh-topic">Topic <span aria-hidden="true">*</span></label>
+            <input id="nh-topic" name="nhTopic" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(cfg.topic)}" placeholder="fx-monitor" />
+          </div>
+          <div class="field">
+            <label for="nh-topic-name">显示名</label>
+            <input id="nh-topic-name" name="nhTopicName" type="text" value="${escapeHtml(cfg.topicName ?? "")}" placeholder="银行结售汇监控" />
           </div>
         </div>
         <div class="field">
-          <label for="nh-token">Push Token（push 权限）${existing ? "（留空保持原值）" : '<span aria-hidden="true">*</span>'}</label>
+          <label for="nh-token">Push Token${reqMark}</label>
           <div class="password-wrap">
-            <input id="nh-token" name="nhSecret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="${existing ? "已加密存储，留空则不修改" : "填入 notify-hub 的 push Bearer Token"}" />
+            <input id="nh-token" name="nhSecret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(drafts.secrets.notify_hub)}" placeholder="${secretPlaceholder}" />
             <button type="button" class="btn" data-toggle-pwd="nh-token" aria-pressed="false">显示</button>
           </div>
         </div>
@@ -1632,308 +1652,349 @@ function openChannelDialog(existing?: NotificationChannelView): void {
           <div class="field">
             <label for="nh-level">提醒级别</label>
             <select id="nh-level" name="nhLevel">
-              <option value="normal" ${(nhCfg.level ?? "normal") === "normal" ? "selected" : ""}>默认 (normal)</option>
-              <option value="time_sensitive" ${nhCfg.level === "time_sensitive" ? "selected" : ""}>时效性 (time_sensitive)</option>
-              <option value="silent" ${nhCfg.level === "silent" ? "selected" : ""}>静默 (silent)</option>
-              <option value="sync_only" ${nhCfg.level === "sync_only" ? "selected" : ""}>仅归档 (sync_only)</option>
+              <option value="normal" ${(cfg.level ?? "normal") === "normal" ? "selected" : ""}>normal</option>
+              <option value="time_sensitive" ${cfg.level === "time_sensitive" ? "selected" : ""}>time_sensitive</option>
+              <option value="silent" ${cfg.level === "silent" ? "selected" : ""}>silent</option>
+              <option value="sync_only" ${cfg.level === "sync_only" ? "selected" : ""}>sync_only</option>
             </select>
           </div>
           <div class="field">
-            <span class="field-hint">投递回执</span>
             <label class="choice-item">
-              <input type="checkbox" name="nhWaitForDispatch" ${nhCfg.waitForDispatch !== false ? "checked" : ""} />
-              <span>等待下发结果（?wait=true）</span>
+              <input type="checkbox" name="nhWaitForDispatch" ${cfg.waitForDispatch !== false ? "checked" : ""} />
+              <span>等待回执</span>
             </label>
           </div>
         </div>
-      </div>
+      `;
+    }
 
-      <div id="bark-fields" class="form-stack" ${currentType === "bark" ? "" : "hidden"}>
+    if (type === "bark") {
+      const cfg = drafts.bark;
+      return `
         <div class="field">
-          <label for="bark-url">Bark Server URL <span aria-hidden="true">*</span></label>
-          <input id="bark-url" name="barkServerUrl" type="url" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(barkCfg.serverUrl)}" placeholder="https://api.day.app" />
+          <label for="ch-name">名称 <span aria-hidden="true">*</span></label>
+          <input id="ch-name" name="name" type="text" required maxlength="60" value="${escapeHtml(drafts.name)}" placeholder="iPhone Bark" />
         </div>
         <div class="field">
-          <label for="bark-key">Device Key ${existing ? "（留空保持原值）" : '<span aria-hidden="true">*</span>'}</label>
+          <label for="bark-url">Server URL <span aria-hidden="true">*</span></label>
+          <input id="bark-url" name="barkServerUrl" type="url" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(cfg.serverUrl)}" placeholder="https://api.day.app" />
+        </div>
+        <div class="field">
+          <label for="bark-key">Device Key${reqMark}</label>
           <div class="password-wrap">
-            <input id="bark-key" name="barkSecret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="${existing ? "已加密存储，留空则不修改" : "填入 Bark Device Key"}" />
+            <input id="bark-key" name="barkSecret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(drafts.secrets.bark)}" placeholder="${secretPlaceholder}" />
             <button type="button" class="btn" data-toggle-pwd="bark-key" aria-pressed="false">显示</button>
           </div>
         </div>
         <div class="form-grid">
           <div class="field">
-            <label for="bark-group">消息分组</label>
-            <input id="bark-group" name="barkGroup" type="text" value="${escapeHtml(barkCfg.group ?? "FX-Monitor")}" />
+            <label for="bark-group">分组</label>
+            <input id="bark-group" name="barkGroup" type="text" value="${escapeHtml(cfg.group ?? "FX-Monitor")}" />
           </div>
           <div class="field">
             <label for="bark-level">提醒级别</label>
             <select id="bark-level" name="barkLevel">
-              <option value="active" ${barkCfg.level === "active" ? "selected" : ""}>默认 (active)</option>
-              <option value="timeSensitive" ${barkCfg.level === "timeSensitive" ? "selected" : ""}>时效性 (timeSensitive)</option>
-              <option value="passive" ${barkCfg.level === "passive" ? "selected" : ""}>静默 (passive)</option>
+              <option value="active" ${cfg.level === "active" ? "selected" : ""}>active</option>
+              <option value="timeSensitive" ${cfg.level === "timeSensitive" ? "selected" : ""}>timeSensitive</option>
+              <option value="passive" ${cfg.level === "passive" ? "selected" : ""}>passive</option>
             </select>
           </div>
         </div>
         <div class="field">
-          <label for="bark-sound">提示音（可选）</label>
-          <input id="bark-sound" name="barkSound" type="text" value="${escapeHtml(barkCfg.sound ?? "")}" placeholder="如 minuet、bell" />
+          <label for="bark-sound">提示音</label>
+          <input id="bark-sound" name="barkSound" type="text" value="${escapeHtml(cfg.sound ?? "")}" placeholder="minuet" />
         </div>
-      </div>
+      `;
+    }
 
-      <div id="smtp-fields" class="form-stack" ${currentType === "smtp" ? "" : "hidden"}>
+    const cfg = drafts.smtp;
+    return `
+      <div class="field">
+        <label for="ch-name">名称 <span aria-hidden="true">*</span></label>
+        <input id="ch-name" name="name" type="text" required maxlength="60" value="${escapeHtml(drafts.name)}" placeholder="QQ 邮箱" />
+      </div>
+      <div class="preset-row" role="group" aria-label="邮箱预设">
+        <button type="button" class="btn btn-sm" data-smtp-preset="qq">QQ</button>
+        <button type="button" class="btn btn-sm" data-smtp-preset="163">163</button>
+        <button type="button" class="btn btn-sm" data-smtp-preset="gmail">Gmail</button>
+        <button type="button" class="btn btn-sm" data-smtp-preset="outlook">Outlook</button>
+      </div>
+      <div class="form-grid">
         <div class="field">
-          <span class="field-hint">常用邮箱快捷填充</span>
-          <div class="preset-row">
-            <button type="button" class="btn btn-sm" data-smtp-preset="qq">QQ 邮箱 (465)</button>
-            <button type="button" class="btn btn-sm" data-smtp-preset="163">163 邮箱 (465)</button>
-            <button type="button" class="btn btn-sm" data-smtp-preset="gmail">Gmail (587)</button>
-            <button type="button" class="btn btn-sm" data-smtp-preset="outlook">Outlook (587)</button>
-          </div>
+          <label for="smtp-host">服务器 <span aria-hidden="true">*</span></label>
+          <input id="smtp-host" name="smtpHost" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(cfg.host)}" placeholder="smtp.qq.com" />
         </div>
-
-        <div class="form-grid">
-          <div class="field">
-            <label for="smtp-host">SMTP 服务器 <span aria-hidden="true">*</span></label>
-            <input id="smtp-host" name="smtpHost" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(smtpCfg.host)}" placeholder="smtp.qq.com" />
-          </div>
-          <div class="field">
-            <label for="smtp-port">端口（禁止 25）<span aria-hidden="true">*</span></label>
-            <input id="smtp-port" name="smtpPort" type="text" inputmode="numeric" value="${String(smtpCfg.port)}" />
-            <span class="field-hint">推荐 465 (TLS) 或 587 (STARTTLS)</span>
-          </div>
+        <div class="field">
+          <label for="smtp-port">端口 <span aria-hidden="true">*</span></label>
+          <input id="smtp-port" name="smtpPort" type="text" inputmode="numeric" value="${String(cfg.port)}" />
         </div>
-
-        <fieldset class="group-box">
-          <legend>加密方式</legend>
-          <div class="choice-row">
-            <label class="choice-item">
-              <input type="radio" name="smtpSecureMode" value="implicit_tls" ${smtpCfg.secureMode === "implicit_tls" ? "checked" : ""} />
-              <span>隐式 TLS（端口 465）</span>
-            </label>
-            <label class="choice-item">
-              <input type="radio" name="smtpSecureMode" value="starttls" ${smtpCfg.secureMode === "starttls" ? "checked" : ""} />
-              <span>STARTTLS（端口 587）</span>
-            </label>
-          </div>
-        </fieldset>
-
-        <div class="form-grid">
-          <div class="field">
-            <label for="smtp-user">SMTP 用户名 <span aria-hidden="true">*</span></label>
-            <input id="smtp-user" name="smtpUsername" type="text" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(smtpCfg.username)}" placeholder="your@qq.com" />
-          </div>
-          <div class="field">
-            <label for="smtp-pass">密码 / 授权码 ${existing ? "（留空保持原值）" : '<span aria-hidden="true">*</span>'}</label>
-            <div class="password-wrap">
-              <input id="smtp-pass" name="smtpSecret" type="password" autocomplete="new-password" placeholder="${existing ? "已加密存储，留空则不修改" : "邮箱授权码 / App Password"}" />
-              <button type="button" class="btn" data-toggle-pwd="smtp-pass" aria-pressed="false">显示</button>
-            </div>
-          </div>
+      </div>
+      <div class="field">
+        <label for="smtp-mode">加密</label>
+        <select id="smtp-mode" name="smtpSecureMode">
+          <option value="implicit_tls" ${cfg.secureMode === "implicit_tls" ? "selected" : ""}>TLS (465)</option>
+          <option value="starttls" ${cfg.secureMode === "starttls" ? "selected" : ""}>STARTTLS (587)</option>
+        </select>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="smtp-user">用户名 <span aria-hidden="true">*</span></label>
+          <input id="smtp-user" name="smtpUsername" type="text" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(cfg.username)}" placeholder="your@qq.com" />
         </div>
-
-        <div class="form-grid">
-          <div class="field">
-            <label for="smtp-from">发件人 (From) <span aria-hidden="true">*</span></label>
-            <input id="smtp-from" name="smtpFrom" type="email" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(smtpCfg.from)}" placeholder="your@qq.com" />
-          </div>
-          <div class="field">
-            <label for="smtp-to">收件人（逗号分隔）<span aria-hidden="true">*</span></label>
-            <input id="smtp-to" name="smtpTo" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(smtpCfg.to.join(", "))}" placeholder="receiver@example.com" />
+        <div class="field">
+          <label for="smtp-pass">密码 / 授权码${reqMark}</label>
+          <div class="password-wrap">
+            <input id="smtp-pass" name="smtpSecret" type="password" autocomplete="new-password" value="${escapeHtml(drafts.secrets.smtp)}" placeholder="${secretPlaceholder}" />
+            <button type="button" class="btn" data-toggle-pwd="smtp-pass" aria-pressed="false">显示</button>
           </div>
         </div>
       </div>
-
-      <label class="choice-item">
-        <input type="checkbox" name="enabled" ${existing ? (existing.enabled ? "checked" : "") : "checked"} />
-        <span>启用此推送通道</span>
-      </label>
-
-      <div id="channel-form-error" class="field-error" role="alert"></div>
-
-      <div class="dialog-actions">
-        <button type="button" class="btn" id="ch-cancel">取消</button>
-        <button type="submit" class="btn btn-primary" id="ch-save">保存通道</button>
+      <div class="form-grid">
+        <div class="field">
+          <label for="smtp-from">发件人 <span aria-hidden="true">*</span></label>
+          <input id="smtp-from" name="smtpFrom" type="email" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(cfg.from)}" placeholder="your@qq.com" />
+        </div>
+        <div class="field">
+          <label for="smtp-to">收件人 <span aria-hidden="true">*</span></label>
+          <input id="smtp-to" name="smtpTo" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(cfg.to.join(", "))}" placeholder="a@example.com, b@example.com" />
+        </div>
       </div>
-    </form>
-  `;
+    `;
+  };
+
+  const activeLabel =
+    CHANNEL_TABS.find((t) => t.type === currentType)?.label ?? currentType;
+
+  const renderDialogContent = (focusTab?: boolean) => {
+    const tablistHtml = existing
+      ? ""
+      : `
+        <div class="channel-tablist" role="tablist" aria-label="通道类型">
+          ${CHANNEL_TABS.map(
+            (tab) => `
+              <button
+                type="button"
+                role="tab"
+                class="channel-tab"
+                id="ch-tab-${tab.type}"
+                data-channel-tab="${tab.type}"
+                aria-selected="${tab.type === currentType}"
+                tabindex="${tab.type === currentType ? "0" : "-1"}"
+              >${tab.label}</button>
+            `,
+          ).join("")}
+        </div>
+      `;
+
+    body.innerHTML = `
+      <div class="dialog-header">
+        <h1 id="channel-dialog-title">${existing ? `编辑 ${escapeHtml(activeLabel)}` : "新增推送通道"}</h1>
+        <button type="button" class="btn btn-ghost btn-sm" id="ch-close-x" aria-label="关闭弹窗">关闭</button>
+      </div>
+      ${tablistHtml}
+      <div
+        class="channel-tabpanel"
+        ${existing ? "" : `role="tabpanel" aria-labelledby="ch-tab-${currentType}"`}
+      >
+        <form id="channel-form" class="form-stack" method="post" novalidate>
+          ${renderChannelFields(currentType)}
+          <label class="choice-item">
+            <input type="checkbox" name="enabled" ${drafts.enabled ? "checked" : ""} />
+            <span>启用</span>
+          </label>
+          <div id="channel-form-error" class="field-error" role="alert"></div>
+          <div class="dialog-actions">
+            <button type="button" class="btn" id="ch-cancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="ch-save">保存</button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    dialog
+      .querySelector("#ch-close-x")
+      ?.addEventListener("click", () => dialog.close());
+    dialog
+      .querySelector("#ch-cancel")
+      ?.addEventListener("click", () => dialog.close());
+
+    const tabButtons = Array.from(
+      dialog.querySelectorAll<HTMLButtonElement>("[data-channel-tab]"),
+    );
+    tabButtons.forEach((btn, idx) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.channelTab as ChannelType;
+        if (next === currentType) return;
+        captureCurrentDraft();
+        currentType = next;
+        renderDialogContent(true);
+      });
+      btn.addEventListener("keydown", (ev) => {
+        let targetIdx = -1;
+        if (ev.key === "ArrowRight") targetIdx = (idx + 1) % tabButtons.length;
+        else if (ev.key === "ArrowLeft")
+          targetIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+        else if (ev.key === "Home") targetIdx = 0;
+        else if (ev.key === "End") targetIdx = tabButtons.length - 1;
+        if (targetIdx >= 0) {
+          ev.preventDefault();
+          const next = tabButtons[targetIdx].dataset.channelTab as ChannelType;
+          captureCurrentDraft();
+          currentType = next;
+          renderDialogContent(true);
+        }
+      });
+    });
+
+    if (focusTab) {
+      dialog
+        .querySelector<HTMLButtonElement>(`#ch-tab-${currentType}`)
+        ?.focus();
+    }
+
+    const nhModeSelect = dialog.querySelector<HTMLSelectElement>("#nh-mode");
+    nhModeSelect?.addEventListener("change", () => {
+      captureCurrentDraft();
+      renderDialogContent(false);
+      dialog.querySelector<HTMLSelectElement>("#nh-mode")?.focus();
+    });
+
+    dialog
+      .querySelectorAll<HTMLButtonElement>("[data-toggle-pwd]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const inp = dialog.querySelector<HTMLInputElement>(
+            `#${btn.dataset.togglePwd!}`,
+          );
+          if (!inp) return;
+          const showing = inp.type === "text";
+          inp.type = showing ? "password" : "text";
+          btn.setAttribute("aria-pressed", String(!showing));
+          btn.textContent = showing ? "显示" : "隐藏";
+        });
+      });
+
+    const presets: Record<
+      string,
+      { host: string; port: string; mode: "implicit_tls" | "starttls" }
+    > = {
+      qq: { host: "smtp.qq.com", port: "465", mode: "implicit_tls" },
+      "163": { host: "smtp.163.com", port: "465", mode: "implicit_tls" },
+      gmail: { host: "smtp.gmail.com", port: "587", mode: "starttls" },
+      outlook: { host: "smtp-mail.outlook.com", port: "587", mode: "starttls" },
+    };
+    dialog
+      .querySelectorAll<HTMLButtonElement>("[data-smtp-preset]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = presets[btn.dataset.smtpPreset!];
+          if (!p) return;
+          dialog.querySelector<HTMLInputElement>("#smtp-host")!.value = p.host;
+          dialog.querySelector<HTMLInputElement>("#smtp-port")!.value = p.port;
+          dialog.querySelector<HTMLSelectElement>("#smtp-mode")!.value = p.mode;
+        });
+      });
+
+    const errEl = dialog.querySelector("#channel-form-error")!;
+    const portInput = dialog.querySelector<HTMLInputElement>("#smtp-port");
+    portInput?.addEventListener("blur", () => {
+      if (Number(portInput.value) === 25) {
+        portInput.setCustomValidity("禁用 25 端口");
+        errEl.textContent = "禁用 25 端口，请使用 465 或 587";
+      } else {
+        portInput.setCustomValidity("");
+      }
+    });
+    portInput?.addEventListener("input", () => {
+      portInput.setCustomValidity("");
+      errEl.textContent = "";
+    });
+
+    const form = dialog.querySelector<HTMLFormElement>("#channel-form")!;
+    const saveBtn = dialog.querySelector<HTMLButtonElement>("#ch-save")!;
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errEl.textContent = "";
+      captureCurrentDraft();
+      const name = drafts.name.trim();
+      const enabled = drafts.enabled;
+
+      let config: Record<string, unknown>;
+      let secret: string;
+
+      if (currentType === "notify_hub") {
+        const cfg = drafts.notify_hub;
+        config = {
+          mode: cfg.mode,
+          serverUrl:
+            cfg.mode === "http" ? (cfg.serverUrl ?? "").trim() : undefined,
+          topic: cfg.topic.trim(),
+          topicName: cfg.topicName?.trim() || undefined,
+          level: cfg.level || "normal",
+          waitForDispatch: cfg.waitForDispatch !== false,
+        };
+        secret = drafts.secrets.notify_hub.trim();
+      } else if (currentType === "bark") {
+        const cfg = drafts.bark;
+        config = {
+          serverUrl: cfg.serverUrl.trim(),
+          group: (cfg.group ?? "FX-Monitor").trim(),
+          level: cfg.level || "active",
+          sound: cfg.sound?.trim() || undefined,
+        };
+        secret = drafts.secrets.bark.trim();
+      } else {
+        const cfg = drafts.smtp;
+        if (cfg.port === 25) {
+          errEl.textContent = "禁用 25 端口，请使用 465 或 587";
+          portInput?.focus();
+          return;
+        }
+        config = {
+          host: cfg.host.trim(),
+          port: cfg.port,
+          secureMode: cfg.secureMode,
+          username: cfg.username.trim(),
+          from: cfg.from.trim(),
+          to: cfg.to,
+        };
+        secret = drafts.secrets.smtp.trim();
+      }
+
+      saveBtn.disabled = true;
+      try {
+        if (existing) {
+          await api.updateChannel(existing.id, {
+            name,
+            config,
+            secret: secret || undefined,
+            enabled,
+          });
+          showToast("通道已更新", "ok");
+        } else {
+          await api.createChannel({
+            name,
+            type: currentType,
+            config,
+            secret,
+            enabled,
+          });
+          showToast("通道已创建", "ok");
+        }
+        dialog.close();
+        await loadAllData();
+        renderApp();
+      } catch (err) {
+        errEl.textContent = err instanceof Error ? err.message : "保存失败";
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+  };
 
   attachLightDismissFallback(dialog);
-  dialog
-    .querySelector("#ch-close-x")
-    ?.addEventListener("click", () => dialog.close());
-  dialog
-    .querySelector("#ch-cancel")
-    ?.addEventListener("click", () => dialog.close());
-
-  const nhBox = dialog.querySelector<HTMLElement>("#notify-hub-fields")!;
-  const nhUrlField = dialog.querySelector<HTMLElement>("#nh-url-field")!;
-  const barkBox = dialog.querySelector<HTMLElement>("#bark-fields")!;
-  const smtpBox = dialog.querySelector<HTMLElement>("#smtp-fields")!;
-
-  dialog
-    .querySelectorAll<HTMLInputElement>('input[name="type"]')
-    .forEach((radio) => {
-      radio.addEventListener("change", () => {
-        currentType = radio.value as ChannelType;
-        nhBox.hidden = currentType !== "notify_hub";
-        barkBox.hidden = currentType !== "bark";
-        smtpBox.hidden = currentType !== "smtp";
-      });
-    });
-
-  dialog
-    .querySelectorAll<HTMLInputElement>('input[name="nhMode"]')
-    .forEach((radio) => {
-      radio.addEventListener("change", () => {
-        nhUrlField.hidden = radio.value !== "http";
-      });
-    });
-
-  dialog
-    .querySelectorAll<HTMLButtonElement>("[data-toggle-pwd]")
-    .forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const inp = dialog.querySelector<HTMLInputElement>(
-          `#${btn.dataset.togglePwd!}`,
-        );
-        if (!inp) return;
-        const showing = inp.type === "text";
-        inp.type = showing ? "password" : "text";
-        btn.setAttribute("aria-pressed", String(!showing));
-        btn.textContent = showing ? "显示" : "隐藏";
-      });
-    });
-
-  const presets: Record<
-    string,
-    { host: string; port: string; mode: "implicit_tls" | "starttls" }
-  > = {
-    qq: { host: "smtp.qq.com", port: "465", mode: "implicit_tls" },
-    "163": { host: "smtp.163.com", port: "465", mode: "implicit_tls" },
-    gmail: { host: "smtp.gmail.com", port: "587", mode: "starttls" },
-    outlook: { host: "smtp-mail.outlook.com", port: "587", mode: "starttls" },
-  };
-  dialog
-    .querySelectorAll<HTMLButtonElement>("[data-smtp-preset]")
-    .forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const p = presets[btn.dataset.smtpPreset!];
-        if (!p) return;
-        dialog.querySelector<HTMLInputElement>("#smtp-host")!.value = p.host;
-        dialog.querySelector<HTMLInputElement>("#smtp-port")!.value = p.port;
-        const modeRadio = dialog.querySelector<HTMLInputElement>(
-          `input[name="smtpSecureMode"][value="${p.mode}"]`,
-        );
-        if (modeRadio) modeRadio.checked = true;
-      });
-    });
-
-  const portInput = dialog.querySelector<HTMLInputElement>("#smtp-port")!;
-  const errEl = dialog.querySelector("#channel-form-error")!;
-  portInput.addEventListener("blur", () => {
-    if (Number(portInput.value) === 25) {
-      portInput.setCustomValidity("Cloudflare Workers 禁用 25 端口");
-      errEl.textContent =
-        "Cloudflare Workers 禁用 25 端口，请改用 465 (TLS) 或 587 (STARTTLS)";
-    } else {
-      portInput.setCustomValidity("");
-    }
-  });
-  portInput.addEventListener("input", () => {
-    portInput.setCustomValidity("");
-    errEl.textContent = "";
-  });
-
-  const form = dialog.querySelector<HTMLFormElement>("#channel-form")!;
-  const saveBtn = dialog.querySelector<HTMLButtonElement>("#ch-save")!;
-
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    errEl.textContent = "";
-    const fd = new FormData(form);
-    const name = String(fd.get("name") ?? "").trim();
-    const enabled = fd.get("enabled") === "on";
-
-    let config: Record<string, unknown>;
-    let secret: string;
-
-    if (currentType === "notify_hub") {
-      const mode =
-        String(fd.get("nhMode") ?? "service_binding") === "http"
-          ? "http"
-          : "service_binding";
-      config = {
-        mode,
-        serverUrl:
-          mode === "http"
-            ? String(fd.get("nhServerUrl") ?? "").trim()
-            : undefined,
-        topic: String(fd.get("nhTopic") ?? "fx-monitor").trim(),
-        topicName: String(fd.get("nhTopicName") ?? "").trim() || undefined,
-        level: String(fd.get("nhLevel") ?? "normal"),
-        waitForDispatch: fd.get("nhWaitForDispatch") === "on",
-      };
-      secret = String(fd.get("nhSecret") ?? "").trim();
-    } else if (currentType === "bark") {
-      config = {
-        serverUrl: String(fd.get("barkServerUrl") ?? "").trim(),
-        group: String(fd.get("barkGroup") ?? "FX-Monitor").trim(),
-        level: String(fd.get("barkLevel") ?? "active"),
-        sound: String(fd.get("barkSound") ?? "").trim() || undefined,
-      };
-      secret = String(fd.get("barkSecret") ?? "").trim();
-    } else {
-      const port = Number(fd.get("smtpPort"));
-      if (port === 25) {
-        errEl.textContent =
-          "Cloudflare Workers 禁用 25 端口，请改用 465 (TLS) 或 587 (STARTTLS)";
-        portInput.focus();
-        return;
-      }
-      config = {
-        host: String(fd.get("smtpHost") ?? "").trim(),
-        port,
-        secureMode: String(fd.get("smtpSecureMode") ?? "implicit_tls"),
-        username: String(fd.get("smtpUsername") ?? "").trim(),
-        from: String(fd.get("smtpFrom") ?? "").trim(),
-        to: String(fd.get("smtpTo") ?? "")
-          .split(/[,;\n]/)
-          .map((s) => s.trim())
-          .filter(Boolean),
-      };
-      secret = String(fd.get("smtpSecret") ?? "").trim();
-    }
-
-    saveBtn.disabled = true;
-    try {
-      if (existing) {
-        await api.updateChannel(existing.id, {
-          name,
-          config,
-          secret: secret || undefined,
-          enabled,
-        });
-        showToast("推送通道已更新", "ok");
-      } else {
-        await api.createChannel({
-          name,
-          type: currentType,
-          config,
-          secret,
-          enabled,
-        });
-        showToast("推送通道已创建", "ok");
-      }
-      dialog.close();
-      await loadAllData();
-      renderApp();
-    } catch (err) {
-      errEl.textContent = err instanceof Error ? err.message : "保存失败";
-    } finally {
-      saveBtn.disabled = false;
-    }
-  });
-
+  renderDialogContent(false);
   dialog.showModal();
 }
 
