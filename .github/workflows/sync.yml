@@ -1,0 +1,31 @@
+name: FX Rate Sync
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fx-rate-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger Worker FX sync
+        env:
+          FX_MONITOR_URL: ${{ secrets.FX_MONITOR_URL }}
+          FX_CRON_SECRET: ${{ secrets.FX_CRON_SECRET }}
+        run: |
+          if [ -z "$FX_CRON_SECRET" ]; then
+            echo "FX_CRON_SECRET repository secret is not configured" >&2
+            exit 1
+          fi
+          TARGET_URL="${FX_MONITOR_URL:-https://bank-fx-monitor.logfoc.workers.dev}"
+          TARGET_URL="${TARGET_URL%/}"
+          curl --fail-with-body -sS --max-time 30 \
+            -X POST "${TARGET_URL}/api/cron/sync" \
+            -H "Authorization: Bearer ${FX_CRON_SECRET}"
+          echo ""
