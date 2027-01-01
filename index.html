@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>银行结售汇价格监控看板 — 中行 · 兴业 · 兴业寰宇人生卡</title>
+    <meta
+      name="description"
+      content="基于 Cloudflare Workers 的中国银行、兴业银行与兴业寰宇人生卡实时结售汇牌价监控、多行比价与 Bark/SMTP 预警推送平台。"
+    />
+    <link rel="stylesheet" href="/src/client/styles.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div
+      id="toast-region"
+      class="toast-region"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
