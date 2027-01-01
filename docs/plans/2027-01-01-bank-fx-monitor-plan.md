@@ -50,6 +50,6 @@ Migrations live in `migrations/0001_init.sql`:
    - Rule evaluation engine (operators, cooldown, edge-trigger, quiet hours, timezone handling).
    - AES-GCM secret crypto + Bark notifier + SMTP notifier (with port-25 guard).
    - Auth verifier (Cloudflare Access RS256 JWKS + signed session cookie fallback).
-3. **Worker API & Cron Orchestrator**: Hono API routes + `scheduled()` handler (5-min fetch/evaluate + daily cleanup).
+3. **Worker API & Cron Orchestrator**: Hono API routes + token-authenticated `POST /api/cron/sync` (`CRON_SECRET`) triggered every 5 minutes via `.github/workflows/sync.yml` (avoids Cloudflare Free Tier 5-cron account cap while also preserving `scheduled()` compatibility for Paid plans).
 4. **Web Dashboard & Settings SPA**: Semantic HTML + Vanilla CSS + interactive chart + accessible dialogs/forms/tables.
 5. **Verification & PR**: Unit tests (`vitest`), TypeScript check (`tsc --noEmit`), production build (`cf build`), push branch & open PR.

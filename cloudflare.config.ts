@@ -1,4 +1,4 @@
-import { bindings, defineConfig, triggers } from "cf/config";
+import { bindings, defineConfig } from "cf/config";
 
 export default defineConfig({
   worker: {
@@ -16,10 +16,6 @@ export default defineConfig({
         enabled: true,
       },
     },
-    triggers: [
-      triggers.scheduled({ schedule: "*/5 * * * *" }),
-      triggers.scheduled({ schedule: "0 3 * * *" }),
-    ],
     env: {
       DB: bindings.d1({ name: "bank-fx-monitor-db" }),
       RETENTION_DAYS: bindings.text("90"),
@@ -29,6 +25,7 @@ export default defineConfig({
       ENCRYPTION_KEY: bindings.secret(),
       ADMIN_PASSWORD: bindings.secret(),
       SESSION_SECRET: bindings.secret(),
+      CRON_SECRET: bindings.secret(),
     },
   },
 });
