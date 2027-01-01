@@ -6,6 +6,7 @@ import type {
   FxRateRecord,
   MonitorRule,
   NotificationChannelView,
+  Rate30DayStats,
   SourceStatus,
 } from "../shared/types";
 
@@ -16,6 +17,7 @@ export interface AuthMeResponse extends AuthUser {
 export interface LatestRatesResponse {
   sources: SourceStatus[];
   rates: FxRateRecord[];
+  stats30d: Rate30DayStats[];
 }
 
 export interface HistoryResponse {
@@ -46,7 +48,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     throw new ApiError(
-      typeof data.error === "string" ? data.error : `请求失败 (HTTP ${res.status})`,
+      typeof data.error === "string"
+        ? data.error
+        : `请求失败 (HTTP ${res.status})`,
       res.status,
     );
   }
