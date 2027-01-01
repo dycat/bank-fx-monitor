@@ -168,7 +168,7 @@ describe("SMTP notifier", () => {
 });
 
 describe("notify-hub notifier", () => {
-  it("validates topic slug, http serverUrl SSRF guard, and level", () => {
+  it("validates topic slug, https-only public serverUrl SSRF guard, and level", () => {
     expect(() =>
       validateNotifyHubConfig({
         mode: "service_binding",
@@ -176,21 +176,48 @@ describe("notify-hub notifier", () => {
       }),
     ).toThrow(/topic/i);
 
-    expect(() =>
-      validateNotifyHubConfig({
-        mode: "http",
-        serverUrl: "http://127.0.0.1:8787",
-        topic: "fx-monitor",
-      }),
-    ).toThrow(/loopback|local/i);
+    for (const badUrl of [
+      "",
+      "http://notify.example.com",
+      "https://127.0.0.1:8787",
+      "https://127.0.0.2",
+      "https://[::1]:8787",
+      "https://[::]",
+      "https://[::ffff:127.0.0.1]",
+      "https://[fc00::1]",
+      "https://[fd12:3456::1]",
+      "https://[fe80::1]",
+      "https://10.0.0.1",
+      "https://172.16.0.1",
+      "https://172.31.255.254",
+      "https://192.168.1.1",
+      "https://169.254.169.254",
+      "https://100.64.0.1",
+      "https://0.0.0.0",
+      "https://foo.localhost",
+      "https://notify.local",
+      "https://notify.example.com?foo=bar",
+      "https://notify.example.com#frag",
+      "https://user:pass@notify.example.com",
+    ]) {
+      expect(
+        () =>
+          validateNotifyHubConfig({
+            mode: "http",
+            serverUrl: badUrl,
+            topic: "fx-monitor",
+          }),
+        `expected rejection for ${badUrl}`,
+      ).toThrow();
+    }
 
     expect(() =>
       validateNotifyHubConfig({
         mode: "http",
-        serverUrl: "",
+        serverUrl: "https://notify.example.com/hub/",
         topic: "fx-monitor",
       }),
-    ).toThrow(/serverUrl/i);
+    ).not.toThrow();
 
     expect(() =>
       validateNotifyHubConfig({
@@ -203,7 +230,7 @@ describe("notify-hub notifier", () => {
     ).not.toThrow();
   });
 
-  it("dispatches via Cloudflare Service Binding with Bearer token and ?wait=true", async () => {
+  it("dispatches via Cloudflare Service Binding with Bearer token, redirect manual, and ?wait=true", async () => {
     const bindingFetch = vi.fn(async () => {
       return new Response(
         JSON.stringify({
@@ -237,6 +264,7 @@ describe("notify-hub notifier", () => {
     ];
     expect(url).toBe("https://notify-hub.internal/api/v1/push/fx-monitor?wait=true");
     expect(init.method).toBe("POST");
+    expect(init.redirect).toBe("manual");
     expect((init.headers as Record<string, string>).Authorization).toBe(
       "Bearer nh_push_secret_token",
     );
@@ -252,7 +280,7 @@ describe("notify-hub notifier", () => {
     });
   });
 
-  it("supports HTTP mode and surfaces downstream dispatch failures when waitForDispatch is enabled", async () => {
+  it("supports HTTP mode with base path normalization and surfaces downstream dispatch failures", async () => {
     const mockFetch = vi.fn(async () => {
       return new Response(
         JSON.stringify({
@@ -273,7 +301,7 @@ describe("notify-hub notifier", () => {
       sendNotifyHubNotification(
         {
           mode: "http",
-          serverUrl: "https://notify.example.com/",
+          serverUrl: "https://notify.example.com/sub/",
           topic: "fx-monitor",
           level: "normal",
           waitForDispatch: true,
@@ -284,8 +312,34 @@ describe("notify-hub notifier", () => {
       ),
     ).rejects.toThrow(/bark timeout|下发失败/);
 
-    const [url] = mockFetch.mock.calls[0] as unknown as [string];
-    expect(url).toBe("https://notify.example.com/api/v1/push/fx-monitor?wait=true");
+    const [url, init] = mockFetch.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("https://notify.example.com/sub/api/v1/push/fx-monitor?wait=true");
+    expect(init.redirect).toBe("manual");
+  });
+
+  it("rejects 3xx redirect responses instead of following them", async () => {
+    const mockFetch = vi.fn(async () => {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "https://other.example.com/steal" },
+      });
+    });
+
+    await expect(
+      sendNotifyHubNotification(
+        {
+          mode: "http",
+          serverUrl: "https://notify.example.com",
+          topic: "fx-monitor",
+        },
+        "nh_push_token",
+        SAMPLE_ALERT,
+        { fetchImpl: mockFetch as unknown as typeof fetch },
+      ),
+    ).rejects.toThrow(/redirect|重定向|302/i);
   });
 
   it("throws clear error when service_binding mode is selected without NOTIFY_HUB binding", async () => {

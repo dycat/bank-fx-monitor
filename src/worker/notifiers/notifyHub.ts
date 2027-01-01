@@ -4,6 +4,42 @@ import type { AlertMessagePayload } from "./types";
 const TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const VALID_LEVELS = new Set(["time_sensitive", "normal", "silent", "sync_only"]);
 
+function isPrivateOrLocalHost(rawHostname: string): boolean {
+  const host = rawHostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host === "::1" ||
+    host === "::" ||
+    host.startsWith("::ffff:") ||
+    host.startsWith("fc") ||
+    host.startsWith("fd") ||
+    /^fe[89ab][0-9a-f]:/.test(host)
+  ) {
+    return true;
+  }
+
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function assertPublicHttpUrl(rawUrl: string, fieldName: string): URL {
   let parsed: URL;
   try {
@@ -11,17 +47,16 @@ function assertPublicHttpUrl(rawUrl: string, fieldName: string): URL {
   } catch {
     throw new Error(`notify-hub ${fieldName} must be a valid URL`);
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`notify-hub ${fieldName} must use http or https protocol`);
+  if (parsed.protocol !== "https:") {
+    throw new Error(`notify-hub ${fieldName} must use https protocol`);
   }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    host === "0.0.0.0" ||
-    host.endsWith(".local")
-  ) {
+  if (parsed.username || parsed.password) {
+    throw new Error(`notify-hub ${fieldName} cannot contain userinfo`);
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error(`notify-hub ${fieldName} cannot contain query or hash`);
+  }
+  if (isPrivateOrLocalHost(parsed.hostname)) {
     throw new Error(`notify-hub ${fieldName} cannot target loopback or local hosts`);
   }
   return parsed;
@@ -113,7 +148,6 @@ export async function sendNotifyHubNotification(
 
   const topic = config.topic.trim();
   const waitForDispatch = config.waitForDispatch !== false;
-  const query = waitForDispatch ? "?wait=true" : "";
 
   let endpoint: string;
   let doFetch: (input: string, init: RequestInit) => Promise<Response>;
@@ -125,11 +159,22 @@ export async function sendNotifyHubNotification(
       );
     }
     const binding = options.serviceBinding;
-    endpoint = `https://notify-hub.internal/api/v1/push/${encodeURIComponent(topic)}${query}`;
+    const target = new URL(
+      `/api/v1/push/${encodeURIComponent(topic)}`,
+      "https://notify-hub.internal",
+    );
+    if (waitForDispatch) target.searchParams.set("wait", "true");
+    endpoint = target.toString();
     doFetch = (input, init) => binding.fetch(input, init);
   } else {
-    const baseUrl = config.serverUrl!.trim().replace(/\/+$/, "");
-    endpoint = `${baseUrl}/api/v1/push/${encodeURIComponent(topic)}${query}`;
+    const parsedBase = assertPublicHttpUrl(config.serverUrl!.trim(), "serverUrl");
+    const basePath = parsedBase.pathname.replace(/\/+$/, "");
+    const target = new URL(
+      `${basePath}/api/v1/push/${encodeURIComponent(topic)}`,
+      parsedBase.origin,
+    );
+    if (waitForDispatch) target.searchParams.set("wait", "true");
+    endpoint = target.toString();
     const impl = options.fetchImpl ?? fetch;
     doFetch = (input, init) => impl(input, init);
   }
@@ -149,6 +194,7 @@ export async function sendNotifyHubNotification(
 
   const response = await doFetch(endpoint, {
     method: "POST",
+    redirect: "manual",
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       Authorization: `Bearer ${token}`,
@@ -156,6 +202,12 @@ export async function sendNotifyHubNotification(
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(10_000),
   });
+
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(
+      `notify-hub push rejected unexpected redirect (${response.status})`,
+    );
+  }
 
   const text = await response.text();
   let parsed: NotifyHubPushResponse | null = null;

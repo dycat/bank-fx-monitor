@@ -32,6 +32,7 @@ Rather than duplicating Bark encryption, APNs JWT handling, and device routing i
 
 ## Rollout Checklist
 
+0. **Prerequisite:** Ensure the target `notify-hub` Worker already exists in the same Cloudflare account before deploying (because `cloudflare.config.ts` declares a strong Service Binding `NOTIFY_HUB`).
 1. Apply `migrations/0003_add_notify_hub_channel.sql` to remote D1 `bank-fx-monitor-db`.
 2. Merge PR and wait for Cloudflare Workers Builds deployment (adds `NOTIFY_HUB` Service Binding).
 3. In `notify-hub`, create a `push`-scoped credential bound to topic `fx-monitor` (or wildcard/allowlist containing `fx-monitor`).
