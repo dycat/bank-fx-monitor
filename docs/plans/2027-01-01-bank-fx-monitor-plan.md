@@ -1,6 +1,6 @@
 # Bank FX Monitor (Cloudflare Worker) — Architecture & Implementation Plan
 
-- **Status**: Active (Implementing)
+- **Status**: Implemented (PR pending review)
 - **Date**: 2027-01-01
 - **Stack**: Cloudflare Workers (`cf` + `@cloudflare/vite-plugin`), D1 (SQLite), Cron Triggers, Workers Static Assets, TypeScript, Vanilla CSS + Vite SPA
 
