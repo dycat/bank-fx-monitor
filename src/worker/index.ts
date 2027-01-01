@@ -4,6 +4,7 @@ import {
   type BankCode,
   type BarkChannelConfig,
   type ChannelType,
+  type NotifyHubChannelConfig,
   type RateField,
   type RuleOperator,
   type SmtpChannelConfig,
@@ -42,6 +43,7 @@ import {
 import { encryptSecret, timingSafeEqualString } from "./lib/crypto";
 import { shouldRunDailyPrune, verifyCronRequest } from "./lib/cronAuth";
 import { validateBarkConfig } from "./notifiers/bark";
+import { validateNotifyHubConfig } from "./notifiers/notifyHub";
 import { validateSmtpConfig } from "./notifiers/smtp";
 
 const VALID_BANKS = new Set<BankCode>(["boc", "cib", "cib_global"]);
@@ -135,7 +137,7 @@ function parseRulePayload(body: Record<string, unknown>): UpsertRuleInput {
 function validateChannelPayload(
   type: ChannelType,
   rawConfig: Record<string, unknown>,
-): BarkChannelConfig | SmtpChannelConfig {
+): BarkChannelConfig | SmtpChannelConfig | NotifyHubChannelConfig {
   if (type === "bark") {
     const config: BarkChannelConfig = {
       serverUrl: String(rawConfig.serverUrl ?? "https://api.day.app").trim(),
@@ -178,7 +180,37 @@ function validateChannelPayload(
     return config;
   }
 
-  throw new Error("推送通道类型仅支持 bark 或 smtp");
+  if (type === "notify_hub") {
+    const mode = rawConfig.mode === "http" ? "http" : "service_binding";
+    const rawLevel = String(rawConfig.level ?? "normal");
+    const level: NotifyHubChannelConfig["level"] =
+      rawLevel === "time_sensitive" ||
+      rawLevel === "silent" ||
+      rawLevel === "sync_only"
+        ? rawLevel
+        : "normal";
+
+    const config: NotifyHubChannelConfig = {
+      mode,
+      serverUrl:
+        mode === "http" && rawConfig.serverUrl
+          ? String(rawConfig.serverUrl).trim()
+          : undefined,
+      topic: String(rawConfig.topic ?? "fx-monitor").trim(),
+      topicName: rawConfig.topicName
+        ? String(rawConfig.topicName).trim()
+        : undefined,
+      level,
+      waitForDispatch: rawConfig.waitForDispatch !== false,
+      dashboardUrl: rawConfig.dashboardUrl
+        ? String(rawConfig.dashboardUrl).trim()
+        : undefined,
+    };
+    validateNotifyHubConfig(config);
+    return config;
+  }
+
+  throw new Error("推送通道类型仅支持 bark、smtp 或 notify_hub");
 }
 
 function rangeToSinceIso(range: string): string {
@@ -425,7 +457,11 @@ app.post("/api/channels", async (c) => {
     const secretPlain = String(body.secret ?? "").trim();
     if (!secretPlain) {
       throw new Error(
-        type === "bark" ? "请填写 Bark Device Key" : "请填写 SMTP 密码或授权码",
+        type === "bark"
+          ? "请填写 Bark Device Key"
+          : type === "notify_hub"
+            ? "请填写 notify-hub Push Token（需具备 push 权限）"
+            : "请填写 SMTP 密码或授权码",
       );
     }
 
@@ -530,6 +566,7 @@ app.post("/api/channels/:id/test", async (c) => {
         dashboardUrl: origin,
       },
       encryptionKey,
+      c.env.NOTIFY_HUB,
     );
     await updateChannelTestResult(c.env.DB, id, "ok", null);
     return c.json({ ok: true, message: "测试推送已发送" });

@@ -1,5 +1,6 @@
 export interface WorkerEnv {
   DB: D1Database;
+  NOTIFY_HUB?: Fetcher;
   RETENTION_DAYS?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;

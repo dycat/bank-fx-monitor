@@ -9,7 +9,7 @@ export type RateField =
 
 export type RuleOperator = "gte" | "lte" | "pct_up" | "pct_down" | "low_30d";
 export type TriggerMode = "cooldown" | "edge";
-export type ChannelType = "bark" | "smtp";
+export type ChannelType = "bark" | "smtp" | "notify_hub";
 export type AlertStatus = "sent" | "failed" | "skipped_quiet";
 
 export interface BankMeta {
@@ -121,11 +121,21 @@ export interface SmtpChannelConfig {
   dashboardUrl?: string;
 }
 
+export interface NotifyHubChannelConfig {
+  mode: "service_binding" | "http";
+  serverUrl?: string;
+  topic: string;
+  topicName?: string;
+  level?: "time_sensitive" | "normal" | "silent" | "sync_only";
+  waitForDispatch?: boolean;
+  dashboardUrl?: string;
+}
+
 export interface NotificationChannelView {
   id: string;
   name: string;
   type: ChannelType;
-  config: BarkChannelConfig | SmtpChannelConfig;
+  config: BarkChannelConfig | SmtpChannelConfig | NotifyHubChannelConfig;
   hasSecret: boolean;
   secretHint: string;
   enabled: boolean;

@@ -9,6 +9,7 @@ import {
   type FxRateRecord,
   type MonitorRule,
   type NotificationChannelView,
+  type NotifyHubChannelConfig,
   type RateField,
   type RuleOperator,
   type SmtpChannelConfig,
@@ -148,7 +149,8 @@ function mapRuleRow(row: RuleRow): MonitorRule {
 export function mapChannelRowToView(row: ChannelRow): NotificationChannelView {
   const config = JSON.parse(row.config_json) as
     | BarkChannelConfig
-    | SmtpChannelConfig;
+    | SmtpChannelConfig
+    | NotifyHubChannelConfig;
   return {
     id: row.id,
     name: row.name,

@@ -16,6 +16,7 @@ import {
   type FxRateRecord,
   type MonitorRule,
   type NotificationChannelView,
+  type NotifyHubChannelConfig,
   type Rate30DayStats,
   type RateField,
   type RuleOperator,
@@ -944,10 +945,24 @@ function renderChannelsPage(): string {
       if (ch.type === "bark") {
         const cfg = ch.config as BarkChannelConfig;
         summary = `${cfg.serverUrl} · 分组 ${cfg.group || "FX-Monitor"}`;
+      } else if (ch.type === "notify_hub") {
+        const cfg = ch.config as NotifyHubChannelConfig;
+        const target =
+          cfg.mode === "http" && cfg.serverUrl
+            ? cfg.serverUrl
+            : "Service Binding (内网)";
+        summary = `${target} · topic ${cfg.topic}`;
       } else {
         const cfg = ch.config as SmtpChannelConfig;
         summary = `${cfg.host}:${cfg.port} (${cfg.secureMode === "starttls" ? "STARTTLS" : "TLS"}) → ${cfg.to.join(", ")}`;
       }
+
+      const typeLabel =
+        ch.type === "bark"
+          ? "Bark"
+          : ch.type === "notify_hub"
+            ? "notify-hub"
+            : "SMTP";
 
       const testTag =
         ch.lastTestStatus === "ok"
@@ -962,7 +977,7 @@ function renderChannelsPage(): string {
         <tr>
           <th scope="row">
             <div>${escapeHtml(ch.name)}</div>
-            <span class="tag">${ch.type === "bark" ? "Bark" : "SMTP"}</span>
+            <span class="tag">${typeLabel}</span>
           </th>
           <td data-label="目标配置">
             <div class="num break-anywhere">${escapeHtml(summary)}</div>
@@ -993,8 +1008,8 @@ function renderChannelsPage(): string {
     <section class="section" aria-labelledby="channels-heading">
       <div class="section-header">
         <div>
-          <h2 id="channels-heading">推送通道（Bark / SMTP）</h2>
-          <p class="section-subtitle">凭据采用 AES-256-GCM 加密存储；SMTP 请使用 465 (TLS) 或 587 (STARTTLS)，Workers 禁用 25 端口。</p>
+          <h2 id="channels-heading">推送通道（Bark / SMTP / notify-hub）</h2>
+          <p class="section-subtitle">凭据采用 AES-256-GCM 加密存储；推荐使用 notify-hub 复用 Bark 加密、APNs 与消息归档；SMTP 请使用 465 (TLS) 或 587 (STARTTLS)。</p>
         </div>
         <button type="button" class="btn btn-primary" id="btn-new-channel">+ 新增通道</button>
       </div>
@@ -1517,7 +1532,7 @@ function openChannelDialog(existing?: NotificationChannelView): void {
   const body = document.getElementById("channel-dialog-body");
   if (!dialog || !body) return;
 
-  let currentType: ChannelType = existing?.type ?? "bark";
+  let currentType: ChannelType = existing?.type ?? "notify_hub";
   const barkCfg =
     existing?.type === "bark"
       ? (existing.config as BarkChannelConfig)
@@ -1537,6 +1552,17 @@ function openChannelDialog(existing?: NotificationChannelView): void {
           from: "",
           to: [],
         };
+  const nhCfg: NotifyHubChannelConfig =
+    existing?.type === "notify_hub"
+      ? (existing.config as NotifyHubChannelConfig)
+      : {
+          mode: "service_binding",
+          serverUrl: "",
+          topic: "fx-monitor",
+          topicName: "银行结售汇监控",
+          level: "normal",
+          waitForDispatch: true,
+        };
 
   body.innerHTML = `
     <div class="dialog-header">
@@ -1546,22 +1572,81 @@ function openChannelDialog(existing?: NotificationChannelView): void {
     <form id="channel-form" class="form-stack" method="post" novalidate>
       <div class="field">
         <label for="ch-name">通道名称 <span aria-hidden="true">*</span></label>
-        <input id="ch-name" name="name" type="text" required maxlength="60" autofocus value="${escapeHtml(existing?.name ?? "")}" placeholder="例如：iPhone Bark 或 QQ 邮箱" />
+        <input id="ch-name" name="name" type="text" required maxlength="60" autofocus value="${escapeHtml(existing?.name ?? "")}" placeholder="例如：notify-hub、iPhone Bark 或 QQ 邮箱" />
       </div>
 
       <fieldset class="group-box">
         <legend>通道类型</legend>
         <div class="choice-row">
           <label class="choice-item">
+            <input type="radio" name="type" value="notify_hub" ${currentType === "notify_hub" ? "checked" : ""} ${existing ? "disabled" : ""} />
+            <span>notify-hub（复用 Bark 加密 / APNs）</span>
+          </label>
+          <label class="choice-item">
             <input type="radio" name="type" value="bark" ${currentType === "bark" ? "checked" : ""} ${existing ? "disabled" : ""} />
-            <span>Bark 推送</span>
+            <span>Bark 直连</span>
           </label>
           <label class="choice-item">
             <input type="radio" name="type" value="smtp" ${currentType === "smtp" ? "checked" : ""} ${existing ? "disabled" : ""} />
-            <span>SMTP 邮件（465 TLS / 587 STARTTLS）</span>
+            <span>SMTP 邮件</span>
           </label>
         </div>
       </fieldset>
+
+      <div id="notify-hub-fields" class="form-stack" ${currentType === "notify_hub" ? "" : "hidden"}>
+        <fieldset class="group-box">
+          <legend>调用方式</legend>
+          <div class="choice-row">
+            <label class="choice-item">
+              <input type="radio" name="nhMode" value="service_binding" ${nhCfg.mode !== "http" ? "checked" : ""} />
+              <span>Service Binding（推荐，内网直连）</span>
+            </label>
+            <label class="choice-item">
+              <input type="radio" name="nhMode" value="http" ${nhCfg.mode === "http" ? "checked" : ""} />
+              <span>HTTP URL</span>
+            </label>
+          </div>
+        </fieldset>
+        <div class="field" id="nh-url-field" ${nhCfg.mode === "http" ? "" : "hidden"}>
+          <label for="nh-url">notify-hub Server URL <span aria-hidden="true">*</span></label>
+          <input id="nh-url" name="nhServerUrl" type="url" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(nhCfg.serverUrl ?? "")}" placeholder="https://notify.example.com" />
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="nh-topic">Topic Slug <span aria-hidden="true">*</span></label>
+            <input id="nh-topic" name="nhTopic" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(nhCfg.topic)}" placeholder="fx-monitor" />
+          </div>
+          <div class="field">
+            <label for="nh-topic-name">Topic 显示名（可选）</label>
+            <input id="nh-topic-name" name="nhTopicName" type="text" value="${escapeHtml(nhCfg.topicName ?? "")}" placeholder="银行结售汇监控" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="nh-token">Push Token（push 权限）${existing ? "（留空保持原值）" : '<span aria-hidden="true">*</span>'}</label>
+          <div class="password-wrap">
+            <input id="nh-token" name="nhSecret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="${existing ? "已加密存储，留空则不修改" : "填入 notify-hub 的 push Bearer Token"}" />
+            <button type="button" class="btn" data-toggle-pwd="nh-token" aria-pressed="false">显示</button>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="nh-level">提醒级别</label>
+            <select id="nh-level" name="nhLevel">
+              <option value="normal" ${(nhCfg.level ?? "normal") === "normal" ? "selected" : ""}>默认 (normal)</option>
+              <option value="time_sensitive" ${nhCfg.level === "time_sensitive" ? "selected" : ""}>时效性 (time_sensitive)</option>
+              <option value="silent" ${nhCfg.level === "silent" ? "selected" : ""}>静默 (silent)</option>
+              <option value="sync_only" ${nhCfg.level === "sync_only" ? "selected" : ""}>仅归档 (sync_only)</option>
+            </select>
+          </div>
+          <div class="field">
+            <span class="field-hint">投递回执</span>
+            <label class="choice-item">
+              <input type="checkbox" name="nhWaitForDispatch" ${nhCfg.waitForDispatch !== false ? "checked" : ""} />
+              <span>等待下发结果（?wait=true）</span>
+            </label>
+          </div>
+        </div>
+      </div>
 
       <div id="bark-fields" class="form-stack" ${currentType === "bark" ? "" : "hidden"}>
         <div class="field">
@@ -1680,6 +1765,8 @@ function openChannelDialog(existing?: NotificationChannelView): void {
     .querySelector("#ch-cancel")
     ?.addEventListener("click", () => dialog.close());
 
+  const nhBox = dialog.querySelector<HTMLElement>("#notify-hub-fields")!;
+  const nhUrlField = dialog.querySelector<HTMLElement>("#nh-url-field")!;
   const barkBox = dialog.querySelector<HTMLElement>("#bark-fields")!;
   const smtpBox = dialog.querySelector<HTMLElement>("#smtp-fields")!;
 
@@ -1688,8 +1775,17 @@ function openChannelDialog(existing?: NotificationChannelView): void {
     .forEach((radio) => {
       radio.addEventListener("change", () => {
         currentType = radio.value as ChannelType;
+        nhBox.hidden = currentType !== "notify_hub";
         barkBox.hidden = currentType !== "bark";
         smtpBox.hidden = currentType !== "smtp";
+      });
+    });
+
+  dialog
+    .querySelectorAll<HTMLInputElement>('input[name="nhMode"]')
+    .forEach((radio) => {
+      radio.addEventListener("change", () => {
+        nhUrlField.hidden = radio.value !== "http";
       });
     });
 
@@ -1761,7 +1857,24 @@ function openChannelDialog(existing?: NotificationChannelView): void {
     let config: Record<string, unknown>;
     let secret: string;
 
-    if (currentType === "bark") {
+    if (currentType === "notify_hub") {
+      const mode =
+        String(fd.get("nhMode") ?? "service_binding") === "http"
+          ? "http"
+          : "service_binding";
+      config = {
+        mode,
+        serverUrl:
+          mode === "http"
+            ? String(fd.get("nhServerUrl") ?? "").trim()
+            : undefined,
+        topic: String(fd.get("nhTopic") ?? "fx-monitor").trim(),
+        topicName: String(fd.get("nhTopicName") ?? "").trim() || undefined,
+        level: String(fd.get("nhLevel") ?? "normal"),
+        waitForDispatch: fd.get("nhWaitForDispatch") === "on",
+      };
+      secret = String(fd.get("nhSecret") ?? "").trim();
+    } else if (currentType === "bark") {
       config = {
         serverUrl: String(fd.get("barkServerUrl") ?? "").trim(),
         group: String(fd.get("barkGroup") ?? "FX-Monitor").trim(),
