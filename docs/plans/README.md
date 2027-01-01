@@ -3,3 +3,4 @@
 | Plan | Status | Snapshot Date | Summary |
 | --- | --- | --- | --- |
 | [Bank FX Monitor Worker Plan](./2027-01-01-bank-fx-monitor-plan.md) | Implemented | 2027-01-01 | Cloudflare Worker + D1 + Static Assets architecture for BOC, CIB, and CIB Global Life FX rate monitoring with Cloudflare Access auth and Bark/SMTP alerts. |
+| [FX Spread, 30-Day Low & Minimalist UI Redesign](./2027-01-01-spread-low30d-minimal-ui.md) | Implemented | 2027-01-01 | UI audit, unified minimalist design system, FX bid-ask spread comparison, and 30-day low indicators/alerts (`low_30d`). |

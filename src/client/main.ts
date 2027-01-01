@@ -1,4 +1,9 @@
 import {
+  calculateSpreadMetrics,
+  compareBankSpreads,
+  compute30DayLowStatus,
+} from "../shared/analytics";
+import {
   BANKS,
   BANK_LIST,
   DEFAULT_CURRENCIES,
@@ -11,6 +16,7 @@ import {
   type FxRateRecord,
   type MonitorRule,
   type NotificationChannelView,
+  type Rate30DayStats,
   type RateField,
   type RuleOperator,
   type SmtpChannelConfig,
@@ -21,6 +27,7 @@ import { api, ApiError, type AuthMeResponse } from "./api";
 import { renderHistorySvg } from "./chart";
 
 type PageKey = "dashboard" | "rules" | "channels" | "logs";
+type CompareMode = "rates" | "spread";
 
 interface AppState {
   auth: AuthMeResponse | null;
@@ -29,11 +36,13 @@ interface AppState {
   refreshing: boolean;
   unitDivisor: 1 | 100;
   selectedCurrency: string;
+  compareMode: CompareMode;
   searchQuery: string;
   chartBank: BankCode;
   chartRange: "24h" | "7d" | "30d" | "90d";
   sources: SourceStatus[];
   rates: FxRateRecord[];
+  stats30d: Rate30DayStats[];
   history: FxRateRecord[];
   rules: MonitorRule[];
   channels: NotificationChannelView[];
@@ -48,11 +57,13 @@ const state: AppState = {
   refreshing: false,
   unitDivisor: 1,
   selectedCurrency: "USD",
+  compareMode: "rates",
   searchQuery: "",
   chartBank: "cib_global",
-  chartRange: "7d",
+  chartRange: "30d",
   sources: [],
   rates: [],
+  stats30d: [],
   history: [],
   rules: [],
   channels: [],
@@ -69,26 +80,42 @@ function escapeHtml(text: unknown): string {
     .replace(/'/g, "&#39;");
 }
 
-function showToast(message: string, variant: "info" | "ok" | "error" = "info"): void {
+function showToast(
+  message: string,
+  variant: "info" | "ok" | "error" = "info",
+): void {
   const region = document.getElementById("toast-region");
   if (!region) return;
   const el = document.createElement("div");
   el.className = `toast ${variant === "ok" ? "toast-ok" : variant === "error" ? "toast-error" : ""}`;
   el.textContent = message;
   region.appendChild(el);
-  window.setTimeout(() => {
-    el.remove();
-  }, 4500);
+  window.setTimeout(() => el.remove(), 4500);
 }
 
-function formatRate(val: number | null | undefined, divisor: number): string {
+/**
+ * Uniform fixed decimal precision per currency so columns align vertically.
+ */
+function getDecimalsForCurrency(currency: string, divisor: 1 | 100): number {
+  if (divisor === 100) return 4;
+  const sample = state.rates.find(
+    (r) => r.currency === currency && (r.spotSell ?? r.cashSell) !== null,
+  );
+  const ref = sample?.spotSell ?? sample?.cashSell ?? 100;
+  return ref < 20 ? 4 : 3;
+}
+
+function formatRateFixed(
+  val: number | null | undefined,
+  divisor: 1 | 100,
+  decimals: number,
+): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  const scaled = val / divisor;
-  return divisor === 1 ? scaled.toFixed(4).replace(/0+$/, "").replace(/\.$/, "") : scaled.toFixed(4);
+  return (val / divisor).toFixed(decimals);
 }
 
 function formatIsoLocal(iso: string | null | undefined): string {
-  if (!iso) return "尚未记录";
+  if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString("zh-CN", {
@@ -97,7 +124,6 @@ function formatIsoLocal(iso: string | null | undefined): string {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    second: "2-digit",
   });
 }
 
@@ -130,6 +156,7 @@ async function loadAllData(): Promise<void> {
   ]);
   state.sources = latestRes.sources;
   state.rates = latestRes.rates;
+  state.stats30d = latestRes.stats30d ?? [];
   state.rules = rulesRes.rules;
   state.channels = channelsRes.channels;
   state.logs = logsRes.logs;
@@ -180,6 +207,13 @@ function findQuote(bank: BankCode, currency: string): FxRateRecord | undefined {
   return state.rates.find((r) => r.bank === bank && r.currency === currency);
 }
 
+function findStats30d(
+  bank: BankCode,
+  currency: string,
+): Rate30DayStats | undefined {
+  return state.stats30d.find((s) => s.bank === bank && s.currency === currency);
+}
+
 function renderAuthScreen(): string {
   const auth = state.auth!;
 
@@ -188,11 +222,11 @@ function renderAuthScreen(): string {
       <main class="auth-screen">
         <section class="auth-card" aria-labelledby="setup-title">
           <h1 id="setup-title">认证尚未配置</h1>
-          <p>为保护您的监控规则与 Bark / SMTP 推送凭据，本系统默认开启强认证（Fail-Closed）。请任选以下方式完成配置后刷新页面：</p>
-          <p><strong>方式 1（推荐）：Cloudflare Access</strong></p>
+          <p>为保护监控规则与推送凭据，系统默认开启强认证（Fail-Closed）。请任选以下方式完成配置后刷新：</p>
+          <p class="setup-label">方式 1（推荐）：Cloudflare Access</p>
           <div class="code-block">CF_ACCESS_TEAM_DOMAIN=https://&lt;your-team&gt;.cloudflareaccess.com
 CF_ACCESS_AUD=&lt;your-application-aud-tag&gt;</div>
-          <p style="margin-top:1rem;"><strong>方式 2：内置管理密码</strong></p>
+          <p class="setup-label">方式 2：内置管理密码</p>
           <div class="code-block">npx wrangler secret put ADMIN_PASSWORD --name bank-fx-monitor
 npx wrangler secret put ENCRYPTION_KEY --name bank-fx-monitor</div>
         </section>
@@ -205,7 +239,7 @@ npx wrangler secret put ENCRYPTION_KEY --name bank-fx-monitor</div>
       <main class="auth-screen">
         <section class="auth-card" aria-labelledby="access-title">
           <h1 id="access-title">请通过 Cloudflare Access 登录</h1>
-          <p>当前实例已启用 Cloudflare Access 零信任认证，但未检测到有效的 Access JWT 令牌。请确认访问域名已在 Cloudflare Zero Trust Access 中受保护，或刷新页面重新认证。</p>
+          <p>当前实例已启用 Cloudflare Access 零信任认证，但未检测到有效 JWT。请确认域名已接入 Access 后重试。</p>
           <button type="button" class="btn btn-primary" id="btn-reload-access">重新验证</button>
         </section>
       </main>
@@ -216,7 +250,7 @@ npx wrangler secret put ENCRYPTION_KEY --name bank-fx-monitor</div>
     <main class="auth-screen">
       <section class="auth-card" aria-labelledby="login-title">
         <h1 id="login-title">银行结售汇价格监控</h1>
-        <p>支持中国银行、兴业银行与兴业寰宇人生卡实时比价与预警推送。</p>
+        <p>中国银行 · 兴业银行 · 兴业寰宇人生卡</p>
         <form id="login-form" class="form-stack" method="post" novalidate>
           <div class="field">
             <label for="admin-password">管理密码 <span aria-hidden="true">*</span></label>
@@ -239,136 +273,131 @@ npx wrangler secret put ENCRYPTION_KEY --name bank-fx-monitor</div>
             </div>
             <span id="login-error" class="field-error" role="alert"></span>
           </div>
-          <button type="submit" class="btn btn-primary" id="login-submit">登录看板</button>
+          <button type="submit" class="btn btn-primary" id="login-submit">进入看板</button>
         </form>
       </section>
     </main>
   `;
 }
 
-function renderDashboard(): string {
-  const unitLabel = state.unitDivisor === 1 ? "每 100 外币" : "每 1 外币";
-  const currencies = getAvailableCurrencies();
-  const selCode = state.selectedCurrency;
-  const selName = getCurrencyName(selCode);
+function renderStatusStrip(): string {
+  const items = state.sources
+    .map((src) => {
+      const meta = BANKS[src.bank];
+      const dotClass =
+        src.status === "ok"
+          ? "status-dot-ok"
+          : src.status === "error"
+            ? "status-dot-error"
+            : "";
+      const detail =
+        src.status === "ok"
+          ? `${src.lastPublishedAt || "—"} · ${src.rowCount} 币种`
+          : src.status === "error"
+            ? `异常：${src.lastError || "抓取失败"}`
+            : "尚未抓取";
+      return `
+        <span class="status-item">
+          <span class="status-dot ${dotClass}" aria-hidden="true"></span>
+          <strong>${escapeHtml(meta.shortName)}</strong>
+          <span class="num">${escapeHtml(detail)}</span>
+        </span>
+      `;
+    })
+    .join("");
+  return `<div class="status-strip" aria-label="数据源状态">${items}</div>`;
+}
 
-  const selectedQuotes = BANK_LIST.map((b) => ({
-    meta: b,
-    quote: findQuote(b.code, selCode),
-  }));
+function renderLow30DayStrip(): string {
+  const opportunities: Array<{
+    bank: BankCode;
+    currency: string;
+    spotSell: number;
+    pctAboveLow: number;
+    isAtLow: boolean;
+  }> = [];
 
-  const validSpotBuys = selectedQuotes
-    .map((x) => x.quote?.spotBuy)
-    .filter((v): v is number => typeof v === "number");
-  const validSpotSells = selectedQuotes
-    .map((x) => x.quote?.spotSell)
-    .filter((v): v is number => typeof v === "number");
-  const bestSpotBuy = validSpotBuys.length ? Math.max(...validSpotBuys) : null;
-  const bestSpotSell = validSpotSells.length ? Math.min(...validSpotSells) : null;
+  for (const currency of DEFAULT_CURRENCIES) {
+    let bestForCurrency: (typeof opportunities)[number] | null = null;
+    for (const bankMeta of BANK_LIST) {
+      const q = findQuote(bankMeta.code, currency);
+      if (!q?.spotSell) continue;
+      const status = compute30DayLowStatus(
+        q.spotSell,
+        findStats30d(bankMeta.code, currency),
+      );
+      if (!status.isNear30dLow || status.pctAboveLow === null) continue;
+      if (
+        !bestForCurrency ||
+        q.spotSell < bestForCurrency.spotSell
+      ) {
+        bestForCurrency = {
+          bank: bankMeta.code,
+          currency,
+          spotSell: q.spotSell,
+          pctAboveLow: status.pctAboveLow,
+          isAtLow: status.isAt30dLow,
+        };
+      }
+    }
+    if (bestForCurrency) opportunities.push(bestForCurrency);
+  }
 
-  const cibQ = findQuote("cib", selCode);
-  const cibGlobalQ = findQuote("cib_global", selCode);
-  let savingsHtml = "";
-  if (
-    cibQ?.spotSell &&
-    cibGlobalQ?.spotSell &&
-    cibQ?.spotBuy &&
-    cibGlobalQ?.spotBuy
-  ) {
-    const buyDiffPer10k = ((cibGlobalQ.spotBuy - cibQ.spotBuy) * 100).toFixed(2);
-    const sellDiffPer10k = ((cibQ.spotSell - cibGlobalQ.spotSell) * 100).toFixed(2);
-    savingsHtml = `
-      <div class="savings-banner">
-        兴业寰宇人生卡（5 折点差优惠）测算：每 10,000 ${escapeHtml(selCode)} 购汇约省 <span class="num">¥${escapeHtml(sellDiffPer10k)}</span>，结汇约多得 <span class="num">¥${escapeHtml(buyDiffPer10k)}</span>（对比兴业标准挂牌价）
-      </div>
+  const maxSamples = state.stats30d.reduce(
+    (max, s) => Math.max(max, s.sampleCount),
+    0,
+  );
+
+  if (opportunities.length > 0) {
+    return `
+      <section class="low30-strip" aria-label="30天购汇低点提示">
+        <div class="low30-head">
+          <span class="low30-title">↓ 30天低点提示</span>
+          <div class="low30-pills">
+            ${opportunities
+              .map((o) => {
+                const dec = getDecimalsForCurrency(o.currency, state.unitDivisor);
+                const val = formatRateFixed(o.spotSell, state.unitDivisor, dec);
+                const suffix = o.isAtLow
+                  ? "触及30日低点"
+                  : `距低点 +${o.pctAboveLow.toFixed(2)}%`;
+                return `
+                  <button type="button" class="low30-pill" data-select-currency="${escapeHtml(o.currency)}">
+                    <strong>${escapeHtml(o.currency)}</strong>
+                    <span>${escapeHtml(BANKS[o.bank].shortName)}</span>
+                    <span class="num">${val}</span>
+                    <span class="tag tag-positive">${suffix}</span>
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm" id="btn-quick-low30-rule">设 30 天低点提醒</button>
+      </section>
     `;
   }
 
-  const sourceStrip = state.sources
-    .map((src) => {
-      const meta = BANKS[src.bank];
-      const badgeClass =
-        src.status === "ok"
-          ? "badge-ok"
-          : src.status === "error"
-            ? "badge-error"
-            : "badge-neutral";
-      const badgeLabel =
-        src.status === "ok"
-          ? "正常"
-          : src.status === "error"
-            ? "抓取异常"
-            : "未抓取";
-      return `
-        <article class="source-card">
-          <div class="source-top">
-            <span class="source-name">${escapeHtml(meta.name)}</span>
-            <span class="badge ${badgeClass}">${badgeLabel}</span>
-          </div>
-          <div class="source-meta">
-            <span>牌价发布：<span class="num">${escapeHtml(src.lastPublishedAt || "—")}</span></span>
-            <span>币种：<span class="num">${src.rowCount}</span></span>
-            <span>耗时：<span class="num">${src.latencyMs}ms</span></span>
-          </div>
-          ${src.lastError ? `<div class="field-error">${escapeHtml(src.lastError)}</div>` : ""}
-        </article>
-      `;
-    })
-    .join("");
+  const hintText =
+    maxSamples < 2
+      ? "30 天低点监控已开启，系统正在累积历史波动样本（≥2 次变动后自动触发低点识别）。"
+      : "当前常用币种均高于近 30 天购汇低点 0.20% 以上，可设置自动低点提醒规则。";
 
-  const cardsHtml = selectedQuotes
-    .map(({ meta, quote }) => {
-      const isBestBuy =
-        bestSpotBuy !== null && quote?.spotBuy === bestSpotBuy;
-      const isBestSell =
-        bestSpotSell !== null && quote?.spotSell === bestSpotSell;
+  return `
+    <section class="low30-strip low30-strip-muted" aria-label="30天低点状态">
+      <div class="low30-head">
+        <span>30天低点监控</span>
+        <span class="field-hint">${hintText}</span>
+      </div>
+      <button type="button" class="btn btn-sm" id="btn-quick-low30-rule">设 30 天低点提醒</button>
+    </section>
+  `;
+}
 
-      return `
-        <article class="quote-card">
-          <div class="quote-card-head">
-            <h3 class="quote-card-title">${escapeHtml(meta.name)}</h3>
-            <span class="badge ${meta.code === "cib_global" ? "badge-warn" : "badge-neutral"}">
-              ${meta.code === "cib_global" ? "5折点差测算" : escapeHtml(meta.shortName)}
-            </span>
-          </div>
-          <div class="quote-metrics">
-            <div class="metric-box">
-              <span class="metric-label">
-                <span>现汇买入（结汇）</span>
-                ${isBestBuy ? `<span class="badge badge-ok">最高</span>` : ""}
-              </span>
-              <span class="metric-value num">${formatRate(quote?.spotBuy, state.unitDivisor)}</span>
-              <span class="metric-sub">现钞买：<span class="num">${formatRate(quote?.cashBuy, state.unitDivisor)}</span></span>
-            </div>
-            <div class="metric-box">
-              <span class="metric-label">
-                <span>现汇卖出（购汇）</span>
-                ${isBestSell ? `<span class="badge badge-ok">最低</span>` : ""}
-              </span>
-              <span class="metric-value num">${formatRate(quote?.spotSell, state.unitDivisor)}</span>
-              <span class="metric-sub">现钞卖：<span class="num">${formatRate(quote?.cashSell, state.unitDivisor)}</span></span>
-            </div>
-          </div>
-          <div class="source-meta">
-            <span>中间/折算：<span class="num">${formatRate(quote?.middleRate, state.unitDivisor)}</span></span>
-            <span>时间：<span class="num">${escapeHtml(quote?.publishedAt || "暂无")}</span></span>
-          </div>
-        </article>
-      `;
-    })
-    .join("");
-
-  const matchingRulesForChart = state.rules.filter(
-    (r) => r.bank === state.chartBank && r.currency === selCode,
-  );
-  const chartSvg = renderHistorySvg({
-    history: state.history,
-    rules: matchingRulesForChart,
-    unitDivisor: state.unitDivisor,
-  });
-
+function renderCompareTableRows(): string {
+  const currencies = getAvailableCurrencies();
   const q = state.searchQuery.trim().toLowerCase();
-  const tableCurrencies = currencies.filter((code) => {
+  const filtered = currencies.filter((code) => {
     if (!q) return true;
     return (
       code.toLowerCase().includes(q) ||
@@ -376,13 +405,73 @@ function renderDashboard(): string {
     );
   });
 
-  const compareRows = tableCurrencies
+  if (state.compareMode === "spread") {
+    return filtered
+      .map((code) => {
+        const boc = findQuote("boc", code);
+        const cib = findQuote("cib", code);
+        const cibG = findQuote("cib_global", code);
+        const list = [boc, cib, cibG].filter((x): x is FxRateRecord => Boolean(x));
+        if (list.length === 0) return "";
+
+        const spBoc = boc ? calculateSpreadMetrics(boc) : null;
+        const spCib = cib ? calculateSpreadMetrics(cib) : null;
+        const spGlobal = cibG ? calculateSpreadMetrics(cibG) : null;
+        const validSpreads = [spBoc, spCib, spGlobal]
+          .map((s) => s?.spreadPct)
+          .filter((v): v is number => typeof v === "number");
+        const bestSpreadPct = validSpreads.length ? Math.min(...validSpreads) : null;
+
+        const fmtSpread = (m: ReturnType<typeof calculateSpreadMetrics>) => {
+          if (!m) return "—";
+          const isBest = bestSpreadPct !== null && m.spreadPct === bestSpreadPct;
+          return `<span class="num ${isBest ? "best-cell" : ""}">${m.spreadPct.toFixed(2)}%</span> <span class="field-hint num">(${m.spreadBps.toFixed(0)}bp)</span>`;
+        };
+
+        const bestQuote = cibG ?? cib ?? boc!;
+        const low30 = compute30DayLowStatus(
+          bestQuote.spotSell,
+          findStats30d(bestQuote.bank, code),
+        );
+        const lowCell = low30.hasEnoughHistory
+          ? low30.isAt30dLow
+            ? `<span class="tag tag-positive">↓ 30日低点</span>`
+            : `<span class="num">+${low30.pctAboveLow!.toFixed(2)}%</span>`
+          : `<span class="field-hint">样本累积中</span>`;
+
+        const oneWayMin = [spBoc, spCib, spGlobal]
+          .map((s) => s?.oneWayCostPer10k)
+          .filter((v): v is number => typeof v === "number");
+        const lowestCost = oneWayMin.length ? Math.min(...oneWayMin) : null;
+
+        return `
+          <tr>
+            <th scope="row">
+              <button type="button" class="table-link" data-select-currency="${escapeHtml(code)}">
+                <span class="num">${escapeHtml(code)}</span>
+                <span class="table-link-name">${escapeHtml(getCurrencyName(code))}</span>
+              </button>
+            </th>
+            <td class="col-num" data-label="中行点差率">${fmtSpread(spBoc)}</td>
+            <td class="col-num" data-label="兴业点差率">${fmtSpread(spCib)}</td>
+            <td class="col-num" data-label="兴业寰宇点差率">${fmtSpread(spGlobal)}</td>
+            <td class="col-num" data-label="最低单边成本 / 万外币">${lowestCost !== null ? `<span class="num">¥${lowestCost.toFixed(2)}</span>` : "—"}</td>
+            <td class="col-num" data-label="距30日购汇低点">${lowCell}</td>
+          </tr>
+        `;
+      })
+      .filter(Boolean)
+      .join("");
+  }
+
+  return filtered
     .map((code) => {
       const boc = findQuote("boc", code);
       const cib = findQuote("cib", code);
       const cibG = findQuote("cib_global", code);
       if (!boc && !cib && !cibG) return "";
 
+      const dec = getDecimalsForCurrency(code, state.unitDivisor);
       const buys = [boc?.spotBuy, cib?.spotBuy, cibG?.spotBuy].filter(
         (v): v is number => typeof v === "number",
       );
@@ -398,39 +487,215 @@ function renderDashboard(): string {
         best: number | null,
       ) => {
         const val = quote?.[field] ?? null;
-        const cls = val !== null && val === best ? "num best-cell" : "num";
-        return `<span class="${cls}">${formatRate(val, state.unitDivisor)}</span>`;
+        const isBest = val !== null && val === best;
+        return `<span class="num ${isBest ? "best-cell" : ""}">${formatRateFixed(val, state.unitDivisor, dec)}</span>`;
       };
 
       return `
         <tr>
           <th scope="row">
-            <button type="button" class="btn btn-sm" data-select-currency="${escapeHtml(code)}">
-              ${escapeHtml(code)} · ${escapeHtml(getCurrencyName(code))}
+            <button type="button" class="table-link" data-select-currency="${escapeHtml(code)}">
+              <span class="num">${escapeHtml(code)}</span>
+              <span class="table-link-name">${escapeHtml(getCurrencyName(code))}</span>
             </button>
           </th>
-          <td data-label="中行 汇买">${cellVal(boc, "spotBuy", maxBuy)}</td>
-          <td data-label="中行 汇卖">${cellVal(boc, "spotSell", minSell)}</td>
-          <td data-label="兴业 汇买">${cellVal(cib, "spotBuy", maxBuy)}</td>
-          <td data-label="兴业 汇卖">${cellVal(cib, "spotSell", minSell)}</td>
-          <td data-label="兴业寰宇 汇买">${cellVal(cibG, "spotBuy", maxBuy)}</td>
-          <td data-label="兴业寰宇 汇卖">${cellVal(cibG, "spotSell", minSell)}</td>
+          <td class="col-num" data-label="中行 汇买">${cellVal(boc, "spotBuy", maxBuy)}</td>
+          <td class="col-num" data-label="中行 汇卖">${cellVal(boc, "spotSell", minSell)}</td>
+          <td class="col-num" data-label="兴业 汇买">${cellVal(cib, "spotBuy", maxBuy)}</td>
+          <td class="col-num" data-label="兴业 汇卖">${cellVal(cib, "spotSell", minSell)}</td>
+          <td class="col-num" data-label="兴业寰宇 汇买">${cellVal(cibG, "spotBuy", maxBuy)}</td>
+          <td class="col-num" data-label="兴业寰宇 汇卖">${cellVal(cibG, "spotSell", minSell)}</td>
         </tr>
       `;
     })
     .filter(Boolean)
     .join("");
+}
+
+function renderDashboard(): string {
+  const unitLabel = state.unitDivisor === 1 ? "每 100 外币" : "每 1 外币";
+  const selCode = state.selectedCurrency;
+  const selName = getCurrencyName(selCode);
+  const dec = getDecimalsForCurrency(selCode, state.unitDivisor);
+
+  const selectedQuotes = BANK_LIST.map((b) => ({
+    meta: b,
+    quote: findQuote(b.code, selCode),
+    stats: findStats30d(b.code, selCode),
+  }));
+
+  const validSpotBuys = selectedQuotes
+    .map((x) => x.quote?.spotBuy)
+    .filter((v): v is number => typeof v === "number");
+  const validSpotSells = selectedQuotes
+    .map((x) => x.quote?.spotSell)
+    .filter((v): v is number => typeof v === "number");
+  const bestSpotBuy = validSpotBuys.length ? Math.max(...validSpotBuys) : null;
+  const bestSpotSell = validSpotSells.length ? Math.min(...validSpotSells) : null;
+
+  const matrixHtml = selectedQuotes
+    .map(({ meta, quote, stats }) => {
+      const isBestBuy =
+        bestSpotBuy !== null && quote?.spotBuy === bestSpotBuy;
+      const isBestSell =
+        bestSpotSell !== null && quote?.spotSell === bestSpotSell;
+      const low30 = compute30DayLowStatus(quote?.spotSell, stats);
+      const spread = quote ? calculateSpreadMetrics(quote) : null;
+
+      let low30Label = "近30日样本累积中";
+      if (low30.hasEnoughHistory && low30.pctAboveLow !== null) {
+        low30Label = low30.isAt30dLow
+          ? "↓ 触及 30 天购汇低点"
+          : `距 30 日低点 +${low30.pctAboveLow.toFixed(2)}%`;
+      }
+
+      const rangeBarHtml =
+        low30.minSpotSell !== null && low30.maxSpotSell !== null
+          ? `
+            <div class="range30-box">
+              <div class="range30-meta">
+                <span>30日购汇区间</span>
+                <span class="${low30.isAt30dLow ? "best-cell" : ""} num">${escapeHtml(low30Label)}</span>
+              </div>
+              <div class="range30-track" aria-hidden="true">
+                <span class="range30-dot ${low30.isAt30dLow ? "range30-dot-low" : ""}" style="inset-inline-start:${low30.rangePositionPct ?? 0}%"></span>
+              </div>
+              <div class="range30-bounds num">
+                <span>低 ${formatRateFixed(low30.minSpotSell, state.unitDivisor, dec)}</span>
+                <span>高 ${formatRateFixed(low30.maxSpotSell, state.unitDivisor, dec)}</span>
+              </div>
+            </div>
+          `
+          : "";
+
+      return `
+        <article class="quote-col">
+          <div class="quote-col-head">
+            <h3 class="quote-bank-name">${escapeHtml(meta.name)}</h3>
+            ${
+              spread
+                ? `<span class="tag num">点差 ${spread.spreadPct.toFixed(2)}%</span>`
+                : `<span class="tag">${escapeHtml(meta.shortName)}</span>`
+            }
+          </div>
+
+          <div class="quote-pair">
+            <div class="rate-block">
+              <span class="rate-label">
+                <span>现汇买入 · 结汇</span>
+                ${isBestBuy ? `<span class="tag tag-positive">最高</span>` : ""}
+              </span>
+              <span class="rate-figure num ${isBestBuy ? "rate-figure-best" : ""}">${formatRateFixed(quote?.spotBuy, state.unitDivisor, dec)}</span>
+              <span class="rate-sub">现钞买 <span class="num">${formatRateFixed(quote?.cashBuy, state.unitDivisor, dec)}</span></span>
+            </div>
+
+            <div class="rate-block">
+              <span class="rate-label">
+                <span>现汇卖出 · 购汇</span>
+                ${isBestSell ? `<span class="tag tag-positive">最低</span>` : ""}
+              </span>
+              <span class="rate-figure num ${isBestSell ? "rate-figure-best" : ""}">${formatRateFixed(quote?.spotSell, state.unitDivisor, dec)}</span>
+              <span class="rate-sub">现钞卖 <span class="num">${formatRateFixed(quote?.cashSell, state.unitDivisor, dec)}</span></span>
+            </div>
+          </div>
+
+          ${rangeBarHtml}
+        </article>
+      `;
+    })
+    .join("");
+
+  // FX Spread Comparison rows for selected currency
+  const spreadComparisons = compareBankSpreads(
+    selectedQuotes
+      .map((x) => x.quote)
+      .filter((q): q is FxRateRecord => Boolean(q)),
+  );
+
+  const spreadSectionHtml =
+    spreadComparisons.length > 0
+      ? `
+        <section class="section" aria-labelledby="spread-title">
+          <div class="section-header">
+            <div>
+              <h2 id="spread-title">${escapeHtml(selName)} (${escapeHtml(selCode)}) 换汇点差比较</h2>
+              <p class="section-subtitle">买卖点差 = 现汇卖出价 − 现汇买入价；单边成本指购汇或结汇相对中间价的隐性点差费用（按每 10,000 ${escapeHtml(selCode)} 计）</p>
+            </div>
+          </div>
+          <div class="spread-list">
+            <div class="spread-row spread-row-head" aria-hidden="true">
+              <span>银行渠道</span>
+              <span>点差宽度（${unitLabel} / 点差率）</span>
+              <span class="spread-num-col">单边成本 / 万外币</span>
+              <span class="spread-num-col">往返成本 / 万外币</span>
+              <span class="spread-num-col">对比最高点差省</span>
+            </div>
+            ${spreadComparisons
+              .map((item) => {
+                const spreadVal = formatRateFixed(
+                  item.metrics.bidAskSpread,
+                  state.unitDivisor,
+                  dec,
+                );
+                const savingsText =
+                  item.oneWaySavingsVsWorstPer10k > 0
+                    ? `单边省 ¥${item.oneWaySavingsVsWorstPer10k.toFixed(2)}`
+                    : "基准（最宽）";
+                return `
+                  <div class="spread-row">
+                    <div class="spread-bank">
+                      <span>${escapeHtml(BANKS[item.bank].name)}</span>
+                      ${item.isLowestSpread ? `<span class="tag tag-positive">最低点差</span>` : ""}
+                    </div>
+                    <div class="spread-bar-cell">
+                      <div class="num">
+                        <strong>${spreadVal}</strong>
+                        <span class="field-hint"> · ${item.metrics.spreadPct.toFixed(2)}% (${item.metrics.spreadBps.toFixed(0)} bps)</span>
+                      </div>
+                      <div class="spread-bar-track" aria-hidden="true">
+                        <div class="spread-bar-fill ${item.isLowestSpread ? "spread-bar-fill-best" : ""}" style="inline-size:${item.relativeWidthPct}%"></div>
+                      </div>
+                    </div>
+                    <div class="spread-num-col num" data-label="单边成本 / 万外币">¥${item.metrics.oneWayCostPer10k.toFixed(2)}</div>
+                    <div class="spread-num-col num" data-label="往返成本 / 万外币">¥${item.metrics.roundTripCostPer10k.toFixed(2)}</div>
+                    <div class="spread-num-col num ${item.isLowestSpread && item.oneWaySavingsVsWorstPer10k > 0 ? "best-cell" : ""}" data-label="对比最宽点差">${savingsText}</div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+          <div class="spread-note">
+            注：兴业寰宇人生卡按兴业标准挂牌价的 5 折购汇/结汇交易费率测算，实际成交请以兴业手机银行下单页为准。
+          </div>
+        </section>
+      `
+      : "";
+
+  // Chart summary + SVG
+  const chartStats = findStats30d(state.chartBank, selCode);
+  const chartQuote = findQuote(state.chartBank, selCode);
+  const chartSpread = chartQuote ? calculateSpreadMetrics(chartQuote) : null;
+  const matchingRulesForChart = state.rules.filter(
+    (r) => r.bank === state.chartBank && r.currency === selCode,
+  );
+  const chartSvg = renderHistorySvg({
+    history: state.history,
+    rules: matchingRulesForChart,
+    min30dSell: chartStats?.minSpotSell ?? null,
+    unitDivisor: state.unitDivisor,
+    decimals: dec,
+  });
+
+  const compareRows = renderCompareTableRows();
 
   return `
-    <section aria-label="数据源状态">
-      <div class="source-grid">${sourceStrip}</div>
-    </section>
+    ${renderLow30DayStrip()}
 
-    <section class="panel" aria-labelledby="focus-currency-title">
-      <div class="panel-header">
+    <section class="section" aria-labelledby="focus-currency-title">
+      <div class="section-header">
         <div>
-          <h2 id="focus-currency-title">${escapeHtml(selName)} (${escapeHtml(selCode)}) 三渠道实时牌价对比</h2>
-          <p class="panel-subtitle">当前计价基准：${unitLabel}兑人民币（绿色标识为同币种最优结汇/购汇价）</p>
+          <h2 id="focus-currency-title">${escapeHtml(selName)} (${escapeHtml(selCode)}) 三渠道实时结售汇</h2>
+          <p class="section-subtitle">计价基准：${unitLabel}兑人民币 · 绿色标注同币种最优价</p>
         </div>
         <div class="segmented" role="group" aria-label="计价单位切换">
           <button type="button" data-unit="1" aria-pressed="${state.unitDivisor === 1}">每 100 外币</button>
@@ -438,7 +703,7 @@ function renderDashboard(): string {
         </div>
       </div>
 
-      <div class="toolbar">
+      <div class="currency-strip">
         <div class="chip-row" role="group" aria-label="常用币种快速切换">
           ${DEFAULT_CURRENCIES.map(
             (code) => `
@@ -453,15 +718,16 @@ function renderDashboard(): string {
         </div>
       </div>
 
-      ${savingsHtml}
-      <div class="quote-cards">${cardsHtml}</div>
+      <div class="quote-matrix">${matrixHtml}</div>
     </section>
 
-    <section class="panel" aria-labelledby="chart-title">
-      <div class="panel-header">
+    ${spreadSectionHtml}
+
+    <section class="section" aria-labelledby="chart-title">
+      <div class="section-header">
         <div>
           <h2 id="chart-title">${escapeHtml(BANKS[state.chartBank].name)} · ${escapeHtml(selCode)} 历史走势</h2>
-          <p class="panel-subtitle">虚线为当前已启用的监控规则目标阈值线</p>
+          <p class="section-subtitle">叠加 30 日购汇低点参考线与已启用的规则目标线</p>
         </div>
         <div class="chart-controls">
           <div class="segmented" role="group" aria-label="走势图银行切换">
@@ -486,51 +752,92 @@ function renderDashboard(): string {
           </div>
         </div>
       </div>
-      <div class="chart-container">${chartSvg}</div>
+
+      <div class="section-body">
+        <div class="chart-summary">
+          <div class="chart-stat">
+            <span class="chart-stat-label">最新汇卖（购汇）</span>
+            <span class="chart-stat-val num">${formatRateFixed(chartQuote?.spotSell, state.unitDivisor, dec)}</span>
+          </div>
+          <div class="chart-stat">
+            <span class="chart-stat-label">30日最低汇卖</span>
+            <span class="chart-stat-val num best-cell">${formatRateFixed(chartStats?.minSpotSell, state.unitDivisor, dec)}</span>
+          </div>
+          <div class="chart-stat">
+            <span class="chart-stat-label">30日最高汇卖</span>
+            <span class="chart-stat-val num">${formatRateFixed(chartStats?.maxSpotSell, state.unitDivisor, dec)}</span>
+          </div>
+          <div class="chart-stat">
+            <span class="chart-stat-label">当前买卖点差</span>
+            <span class="chart-stat-val num">${chartSpread ? `${formatRateFixed(chartSpread.bidAskSpread, state.unitDivisor, dec)} (${chartSpread.spreadPct.toFixed(2)}%)` : "—"}</span>
+          </div>
+        </div>
+        <div class="chart-container">${chartSvg}</div>
+      </div>
     </section>
 
-    <section class="panel" aria-labelledby="compare-heading">
-      <div class="panel-header">
+    <section class="section" aria-labelledby="compare-heading">
+      <div class="section-header">
         <div>
-          <h2 id="compare-heading">全币种多行比价表</h2>
-          <p class="panel-subtitle">点击币种可切换上方详情卡片与历史走势</p>
+          <h2 id="compare-heading">全币种多行比价</h2>
+          <p class="section-subtitle">点击币种切换上方详情、点差比较与走势图</p>
         </div>
-        <search>
-          <label for="currency-filter" class="visually-hidden">筛选币种</label>
-          <input
-            id="currency-filter"
-            type="search"
-            placeholder="搜索币种代码或名称（如 USD、日元）"
-            value="${escapeHtml(state.searchQuery)}"
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-            style="min-height:42px;padding:0.45rem 0.75rem;border:1px solid var(--border-strong);border-radius:var(--radius-sm);font:inherit;background:var(--bg-surface);color:var(--text-primary);min-width:240px;"
-          />
-        </search>
+        <div class="table-toolbar">
+          <div class="segmented" role="group" aria-label="比价表视图切换">
+            <button type="button" data-compare-mode="rates" aria-pressed="${state.compareMode === "rates"}">牌价对比</button>
+            <button type="button" data-compare-mode="spread" aria-pressed="${state.compareMode === "spread"}">点差 & 30日低点</button>
+          </div>
+          <search>
+            <label for="currency-filter" class="visually-hidden">筛选币种</label>
+            <input
+              id="currency-filter"
+              class="search-input"
+              type="search"
+              placeholder="筛选币种（如 USD、日元）"
+              value="${escapeHtml(state.searchQuery)}"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            />
+          </search>
+        </div>
       </div>
       ${
-        compareRows
+        state.rates.length > 0
           ? `
         <div tabindex="0" role="region" aria-labelledby="compare-table-caption" class="table-wrapper">
           <table class="data-table">
-            <caption id="compare-table-caption">三渠道结售汇实时比价（${unitLabel}）</caption>
+            <caption id="compare-table-caption">全币种三渠道对比表（${unitLabel}）</caption>
             <thead>
-              <tr>
-                <th scope="col">币种</th>
-                <th scope="col">中行 汇买</th>
-                <th scope="col">中行 汇卖</th>
-                <th scope="col">兴业 汇买</th>
-                <th scope="col">兴业 汇卖</th>
-                <th scope="col">兴业寰宇 汇买</th>
-                <th scope="col">兴业寰宇 汇卖</th>
-              </tr>
+              ${
+                state.compareMode === "spread"
+                  ? `<tr>
+                      <th scope="col">币种</th>
+                      <th scope="col" class="col-num">中行点差率</th>
+                      <th scope="col" class="col-num">兴业点差率</th>
+                      <th scope="col" class="col-num">兴业寰宇点差率</th>
+                      <th scope="col" class="col-num">最低单边成本 / 万外币</th>
+                      <th scope="col" class="col-num">距30日购汇低点</th>
+                    </tr>`
+                  : `<tr>
+                      <th scope="col">币种</th>
+                      <th scope="col" class="col-num">中行 汇买</th>
+                      <th scope="col" class="col-num">中行 汇卖</th>
+                      <th scope="col" class="col-num">兴业 汇买</th>
+                      <th scope="col" class="col-num">兴业 汇卖</th>
+                      <th scope="col" class="col-num">兴业寰宇 汇买</th>
+                      <th scope="col" class="col-num">兴业寰宇 汇卖</th>
+                    </tr>`
+              }
             </thead>
-            <tbody>${compareRows}</tbody>
+            <tbody id="compare-tbody">${
+              compareRows ||
+              `<tr><td colspan="${state.compareMode === "spread" ? 6 : 7}" class="empty-state">未找到匹配币种</td></tr>`
+            }</tbody>
           </table>
         </div>
       `
-          : `<div class="empty-state">尚未采集到牌价数据，请点击右上角「立即抓取」获取最新数据。</div>`
+          : `<div class="empty-state">尚未采集到牌价数据，请点击右上角「立即抓取」。</div>`
       }
     </section>
   `;
@@ -551,6 +858,13 @@ function renderRulesPage(): string {
           ? `${rule.quietStart}–${rule.quietEnd}`
           : "全天";
 
+      const thresholdSuffix =
+        rule.operator === "low_30d" ||
+        rule.operator === "pct_up" ||
+        rule.operator === "pct_down"
+          ? "%"
+          : "";
+
       return `
         <tr>
           <th scope="row">
@@ -559,18 +873,18 @@ function renderRulesPage(): string {
           </th>
           <td data-label="监控条件">
             <div>${escapeHtml(RATE_FIELD_LABELS[rule.rateField])}</div>
-            <div class="num">${escapeHtml(OPERATOR_LABELS[rule.operator])} <strong>${rule.threshold}</strong></div>
+            <div class="num">${escapeHtml(OPERATOR_LABELS[rule.operator])} <strong>${rule.threshold}${thresholdSuffix}</strong></div>
           </td>
           <td data-label="防骚扰策略">
             <div>${rule.triggerMode === "edge" ? "边缘穿越触发" : `冷却 ${rule.cooldownMinutes} 分钟`}</div>
             <div class="field-hint">静默：${escapeHtml(quietText)}</div>
           </td>
           <td data-label="推送通道">
-            ${boundNames ? escapeHtml(boundNames) : `<span class="badge badge-warn">未绑定通道</span>`}
+            ${boundNames ? escapeHtml(boundNames) : `<span class="tag tag-warning">未绑定</span>`}
           </td>
           <td data-label="状态 / 上次触发">
-            <span class="badge ${rule.enabled ? "badge-ok" : "badge-neutral"}">
-              ${rule.enabled ? "启用中" : "已暂停"}
+            <span class="tag ${rule.enabled ? "tag-positive" : ""}">
+              ${rule.enabled ? "启用" : "已暂停"}
             </span>
             <div class="field-hint num">${formatIsoLocal(rule.lastTriggeredAt)}</div>
           </td>
@@ -589,20 +903,20 @@ function renderRulesPage(): string {
     .join("");
 
   return `
-    <section class="panel" aria-labelledby="rules-heading">
-      <div class="panel-header">
+    <section class="section" aria-labelledby="rules-heading">
+      <div class="section-header">
         <div>
-          <h2 id="rules-heading">结售汇价格监控规则</h2>
-          <p class="panel-subtitle">所有规则阈值均按原始 100 外币牌价基准配置（如美元 668.00、日元 4.10），每 5 分钟由 Cron 自动评估。</p>
+          <h2 id="rules-heading">结售汇监控规则</h2>
+          <p class="section-subtitle">支持固定价格阈值、24h 涨跌幅与「触及 30 天低点」自动提醒，每 5 分钟自动评估。</p>
         </div>
-        <button type="button" class="btn btn-primary" id="btn-new-rule">+ 新增监控规则</button>
+        <button type="button" class="btn btn-primary" id="btn-new-rule">+ 新增规则</button>
       </div>
       ${
         state.rules.length
           ? `
         <div tabindex="0" role="region" aria-labelledby="rules-table-caption" class="table-wrapper">
           <table class="data-table">
-            <caption id="rules-table-caption">已配置的监控规则列表</caption>
+            <caption id="rules-table-caption">监控规则列表</caption>
             <thead>
               <tr>
                 <th scope="col">规则名称</th>
@@ -617,7 +931,7 @@ function renderRulesPage(): string {
           </table>
         </div>
       `
-          : `<div class="empty-state">暂无监控规则。点击「新增监控规则」设定购汇/结汇目标价预警。</div>`
+          : `<div class="empty-state">暂无监控规则。点击「新增规则」设置目标价或 30 天低点预警。</div>`
       }
     </section>
   `;
@@ -629,18 +943,18 @@ function renderChannelsPage(): string {
       let summary = "";
       if (ch.type === "bark") {
         const cfg = ch.config as BarkChannelConfig;
-        summary = `${cfg.serverUrl}（分组：${cfg.group || "FX-Monitor"}）`;
+        summary = `${cfg.serverUrl} · 分组 ${cfg.group || "FX-Monitor"}`;
       } else {
         const cfg = ch.config as SmtpChannelConfig;
-        summary = `${cfg.host}:${cfg.port} (${cfg.secureMode === "starttls" ? "STARTTLS" : "SMTPS TLS"}) → ${cfg.to.join(", ")}`;
+        summary = `${cfg.host}:${cfg.port} (${cfg.secureMode === "starttls" ? "STARTTLS" : "TLS"}) → ${cfg.to.join(", ")}`;
       }
 
-      const testBadge =
+      const testTag =
         ch.lastTestStatus === "ok"
-          ? `<span class="badge badge-ok">测试通过</span>`
+          ? `<span class="tag tag-positive">测试通过</span>`
           : ch.lastTestStatus === "error"
-            ? `<span class="badge badge-error">测试失败</span>`
-            : `<span class="badge badge-neutral">未测试</span>`;
+            ? `<span class="tag tag-negative">测试失败</span>`
+            : `<span class="tag">未测试</span>`;
 
       const isTesting = state.testingChannelId === ch.id;
 
@@ -648,16 +962,16 @@ function renderChannelsPage(): string {
         <tr>
           <th scope="row">
             <div>${escapeHtml(ch.name)}</div>
-            <span class="badge badge-accent">${ch.type === "bark" ? "Bark" : "SMTP"}</span>
+            <span class="tag">${ch.type === "bark" ? "Bark" : "SMTP"}</span>
           </th>
-          <td data-label="配置摘要">
-            <div class="num" style="word-break:break-all;">${escapeHtml(summary)}</div>
-            <div class="field-hint">凭据状态：${escapeHtml(ch.secretHint)}</div>
+          <td data-label="目标配置">
+            <div class="num break-anywhere">${escapeHtml(summary)}</div>
+            <div class="field-hint">凭据：${escapeHtml(ch.secretHint)}</div>
           </td>
-          <td data-label="启用 / 连通性">
+          <td data-label="状态 / 测试">
             <div class="action-group">
-              <span class="badge ${ch.enabled ? "badge-ok" : "badge-neutral"}">${ch.enabled ? "启用" : "停用"}</span>
-              ${testBadge}
+              <span class="tag ${ch.enabled ? "tag-positive" : ""}">${ch.enabled ? "启用" : "停用"}</span>
+              ${testTag}
             </div>
             ${ch.lastTestError ? `<div class="field-error">${escapeHtml(ch.lastTestError)}</div>` : ""}
           </td>
@@ -676,25 +990,25 @@ function renderChannelsPage(): string {
     .join("");
 
   return `
-    <section class="panel" aria-labelledby="channels-heading">
-      <div class="panel-header">
+    <section class="section" aria-labelledby="channels-heading">
+      <div class="section-header">
         <div>
-          <h2 id="channels-heading">推送通道配置（Bark / SMTP）</h2>
-          <p class="panel-subtitle">所有 Bark Device Key 与 SMTP 密码均经 AES-256-GCM 加密存入 D1。SMTP 需使用 465 (TLS) 或 587 (STARTTLS)，Cloudflare Workers 禁用 25 端口。</p>
+          <h2 id="channels-heading">推送通道（Bark / SMTP）</h2>
+          <p class="section-subtitle">凭据采用 AES-256-GCM 加密存储；SMTP 请使用 465 (TLS) 或 587 (STARTTLS)，Workers 禁用 25 端口。</p>
         </div>
-        <button type="button" class="btn btn-primary" id="btn-new-channel">+ 新增推送通道</button>
+        <button type="button" class="btn btn-primary" id="btn-new-channel">+ 新增通道</button>
       </div>
       ${
         state.channels.length
           ? `
         <div tabindex="0" role="region" aria-labelledby="channels-table-caption" class="table-wrapper">
           <table class="data-table">
-            <caption id="channels-table-caption">已配置的通知推送通道</caption>
+            <caption id="channels-table-caption">推送通道列表</caption>
             <thead>
               <tr>
                 <th scope="col">名称 / 类型</th>
                 <th scope="col">目标配置</th>
-                <th scope="col">状态 / 最近测试</th>
+                <th scope="col">状态 / 测试</th>
                 <th scope="col">操作</th>
               </tr>
             </thead>
@@ -702,7 +1016,7 @@ function renderChannelsPage(): string {
           </table>
         </div>
       `
-          : `<div class="empty-state">尚未配置推送通道。支持官方/自建 Bark 推送及标准 SMTP 邮箱推送。</div>`
+          : `<div class="empty-state">尚未配置推送通道。支持官方/自建 Bark 与标准 SMTP 邮箱。</div>`
       }
     </section>
   `;
@@ -711,25 +1025,25 @@ function renderChannelsPage(): string {
 function renderLogsPage(): string {
   const rowsHtml = state.logs
     .map((log) => {
-      const badge =
+      const tag =
         log.status === "sent"
-          ? `<span class="badge badge-ok">已发送</span>`
+          ? `<span class="tag tag-positive">已发送</span>`
           : log.status === "skipped_quiet"
-            ? `<span class="badge badge-warn">静默跳过</span>`
-            : `<span class="badge badge-error">发送失败</span>`;
+            ? `<span class="tag tag-warning">静默跳过</span>`
+            : `<span class="tag tag-negative">发送失败</span>`;
 
       return `
         <tr>
           <th scope="row" class="num">${formatIsoLocal(log.createdAt)}</th>
           <td data-label="规则">${escapeHtml(log.ruleName)}</td>
           <td data-label="银行 / 币种">${escapeHtml(BANKS[log.bank].shortName)} · ${escapeHtml(log.currency)}</td>
-          <td data-label="口径 / 实际值 vs 阈值">
+          <td data-label="口径 / 数值">
             <div>${escapeHtml(RATE_FIELD_LABELS[log.rateField])}</div>
             <div class="num"><strong>${log.actualValue}</strong> / 阈值 ${log.threshold}</div>
           </td>
           <td data-label="通道">${escapeHtml(log.channelName || "—")}</td>
           <td data-label="状态">
-            ${badge}
+            ${tag}
             ${log.errorMessage ? `<div class="field-error">${escapeHtml(log.errorMessage)}</div>` : ""}
           </td>
         </tr>
@@ -738,11 +1052,11 @@ function renderLogsPage(): string {
     .join("");
 
   return `
-    <section class="panel" aria-labelledby="logs-heading">
-      <div class="panel-header">
+    <section class="section" aria-labelledby="logs-heading">
+      <div class="section-header">
         <div>
-          <h2 id="logs-heading">告警触发与投递日志</h2>
-          <p class="panel-subtitle">展示最近 100 条规则触发与推送投递记录</p>
+          <h2 id="logs-heading">告警日志</h2>
+          <p class="section-subtitle">最近 100 条规则触发与推送投递记录</p>
         </div>
       </div>
       ${
@@ -776,7 +1090,7 @@ function renderApp(): void {
   if (!root) return;
 
   if (state.loading) {
-    root.innerHTML = `<main class="auth-screen"><p>正在加载监控看板...</p></main>`;
+    root.innerHTML = `<main class="auth-screen"><p class="field-hint">正在加载结售汇监控数据...</p></main>`;
     return;
   }
 
@@ -788,10 +1102,10 @@ function renderApp(): void {
 
   const identityLabel =
     state.auth.method === "cloudflare_access"
-      ? `Cloudflare Access · ${state.auth.email || "已认证"}`
+      ? `Access · ${state.auth.email || "已认证"}`
       : state.auth.method === "dev_bypass"
-        ? "本地开发模式"
-        : "管理员已登录";
+        ? "本地开发"
+        : "管理员";
 
   const content =
     state.page === "dashboard"
@@ -807,25 +1121,27 @@ function renderApp(): void {
       <header class="topbar">
         <div class="brand">
           <h1>银行结售汇价格监控</h1>
-          <p class="brand-sub">中国银行 · 兴业银行 · 兴业寰宇人生卡（5 折点差）</p>
+          <p class="brand-sub">中行 · 兴业 · 兴业寰宇人生卡（5 折点差）</p>
         </div>
         <div class="topbar-actions">
-          <span class="user-pill">${escapeHtml(identityLabel)}</span>
+          <span class="identity-text">${escapeHtml(identityLabel)}</span>
           <button type="button" class="btn btn-primary" id="btn-refresh" ${state.refreshing ? "disabled" : ""}>
             ${state.refreshing ? "抓取中..." : "立即抓取"}
           </button>
           ${
             state.auth.method === "password_session"
-              ? `<button type="button" class="btn" id="btn-logout">退出</button>`
+              ? `<button type="button" class="btn btn-ghost" id="btn-logout">退出</button>`
               : ""
           }
         </div>
       </header>
 
+      ${renderStatusStrip()}
+
       <nav class="nav-bar" aria-label="主导航">
         <button type="button" class="nav-btn" data-nav="dashboard" ${state.page === "dashboard" ? 'aria-current="page"' : ""}>实时看板</button>
-        <button type="button" class="nav-btn" data-nav="rules" ${state.page === "rules" ? 'aria-current="page"' : ""}>监控规则 (${state.rules.length})</button>
-        <button type="button" class="nav-btn" data-nav="channels" ${state.page === "channels" ? 'aria-current="page"' : ""}>推送通道 (${state.channels.length})</button>
+        <button type="button" class="nav-btn" data-nav="rules" ${state.page === "rules" ? 'aria-current="page"' : ""}>监控规则<span class="nav-count num">${state.rules.length}</span></button>
+        <button type="button" class="nav-btn" data-nav="channels" ${state.page === "channels" ? 'aria-current="page"' : ""}>推送通道<span class="nav-count num">${state.channels.length}</span></button>
         <button type="button" class="nav-btn" data-nav="logs" ${state.page === "logs" ? 'aria-current="page"' : ""}>告警日志</button>
       </nav>
 
@@ -849,11 +1165,16 @@ function renderApp(): void {
 }
 
 function bindAuthEvents(): void {
-  const reloadBtn = document.getElementById("btn-reload-access");
-  reloadBtn?.addEventListener("click", () => window.location.reload());
+  document
+    .getElementById("btn-reload-access")
+    ?.addEventListener("click", () => window.location.reload());
 
-  const pwdInput = document.getElementById("admin-password") as HTMLInputElement | null;
-  const toggleBtn = document.getElementById("toggle-login-pwd") as HTMLButtonElement | null;
+  const pwdInput = document.getElementById(
+    "admin-password",
+  ) as HTMLInputElement | null;
+  const toggleBtn = document.getElementById(
+    "toggle-login-pwd",
+  ) as HTMLButtonElement | null;
   toggleBtn?.addEventListener("click", () => {
     if (!pwdInput) return;
     const showing = pwdInput.type === "text";
@@ -864,7 +1185,9 @@ function bindAuthEvents(): void {
 
   const form = document.getElementById("login-form") as HTMLFormElement | null;
   const errEl = document.getElementById("login-error");
-  const submitBtn = document.getElementById("login-submit") as HTMLButtonElement | null;
+  const submitBtn = document.getElementById(
+    "login-submit",
+  ) as HTMLButtonElement | null;
 
   pwdInput?.addEventListener("input", () => {
     if (errEl) errEl.textContent = "";
@@ -895,8 +1218,14 @@ function bindAuthEvents(): void {
   });
 }
 
-function openConfirmDialog(title: string, message: string, onConfirm: () => Promise<void>): void {
-  const dialog = document.getElementById("confirm-dialog") as HTMLDialogElement | null;
+function openConfirmDialog(
+  title: string,
+  message: string,
+  onConfirm: () => Promise<void>,
+): void {
+  const dialog = document.getElementById(
+    "confirm-dialog",
+  ) as HTMLDialogElement | null;
   const body = document.getElementById("confirm-dialog-body");
   if (!dialog || !body) return;
 
@@ -921,8 +1250,13 @@ function openConfirmDialog(title: string, message: string, onConfirm: () => Prom
   dialog.showModal();
 }
 
-function openRuleDialog(existing?: MonitorRule): void {
-  const dialog = document.getElementById("rule-dialog") as HTMLDialogElement | null;
+function openRuleDialog(
+  existing?: MonitorRule,
+  preset?: { operator?: RuleOperator; name?: string; threshold?: number },
+): void {
+  const dialog = document.getElementById(
+    "rule-dialog",
+  ) as HTMLDialogElement | null;
   const body = document.getElementById("rule-dialog-body");
   if (!dialog || !body) return;
 
@@ -930,19 +1264,30 @@ function openRuleDialog(existing?: MonitorRule): void {
   const initialBank: BankCode = existing?.bank ?? state.chartBank;
   const initialCurrency = existing?.currency ?? state.selectedCurrency;
   const initialField: RateField = existing?.rateField ?? "spot_sell";
-  const initialOp: RuleOperator = existing?.operator ?? "lte";
+  const initialOp: RuleOperator =
+    existing?.operator ?? preset?.operator ?? "lte";
   const initialMode: TriggerMode = existing?.triggerMode ?? "cooldown";
-  const selectedChannelIds = new Set(existing?.channelIds ?? state.channels.filter((c) => c.enabled).map((c) => c.id));
+  const initialName = existing?.name ?? preset?.name ?? "";
+  const initialThreshold =
+    existing !== undefined
+      ? String(existing.threshold)
+      : preset?.threshold !== undefined
+        ? String(preset.threshold)
+        : "";
+  const selectedChannelIds = new Set(
+    existing?.channelIds ??
+      state.channels.filter((c) => c.enabled).map((c) => c.id),
+  );
 
   body.innerHTML = `
     <div class="dialog-header">
       <h1 id="rule-dialog-title">${existing ? "编辑监控规则" : "新增监控规则"}</h1>
-      <button type="button" class="btn btn-sm" id="rule-close-x" aria-label="关闭弹窗">关闭</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="rule-close-x" aria-label="关闭弹窗">关闭</button>
     </div>
     <form id="rule-form" class="form-stack" method="post" novalidate>
       <div class="field">
         <label for="rule-name">规则名称 <span aria-hidden="true">*</span></label>
-        <input id="rule-name" name="name" type="text" required maxlength="80" autofocus value="${escapeHtml(existing?.name ?? "")}" placeholder="例如：兴业寰宇 USD 购汇低于 668" />
+        <input id="rule-name" name="name" type="text" required maxlength="80" autofocus value="${escapeHtml(initialName)}" placeholder="例如：兴业寰宇 USD 触及 30 天低点" />
       </div>
 
       <div class="form-grid">
@@ -967,7 +1312,10 @@ function openRuleDialog(existing?: MonitorRule): void {
           <label for="rule-field">牌价口径</label>
           <select id="rule-field" name="rateField">
             ${(Object.keys(RATE_FIELD_LABELS) as RateField[])
-              .map((f) => `<option value="${f}" ${f === initialField ? "selected" : ""}>${escapeHtml(RATE_FIELD_LABELS[f])}</option>`)
+              .map(
+                (f) =>
+                  `<option value="${f}" ${f === initialField ? "selected" : ""}>${escapeHtml(RATE_FIELD_LABELS[f])}</option>`,
+              )
               .join("")}
           </select>
         </div>
@@ -975,7 +1323,10 @@ function openRuleDialog(existing?: MonitorRule): void {
           <label for="rule-operator">触发条件</label>
           <select id="rule-operator" name="operator">
             ${(Object.keys(OPERATOR_LABELS) as RuleOperator[])
-              .map((op) => `<option value="${op}" ${op === initialOp ? "selected" : ""}>${escapeHtml(OPERATOR_LABELS[op])}</option>`)
+              .map(
+                (op) =>
+                  `<option value="${op}" ${op === initialOp ? "selected" : ""}>${escapeHtml(OPERATOR_LABELS[op])}</option>`,
+              )
               .join("")}
           </select>
         </div>
@@ -983,8 +1334,9 @@ function openRuleDialog(existing?: MonitorRule): void {
 
       <div class="form-grid">
         <div class="field">
-          <label for="rule-threshold">目标阈值（按 100 外币或百分比）<span aria-hidden="true">*</span></label>
-          <input id="rule-threshold" name="threshold" type="text" inputmode="decimal" required value="${existing ? String(existing.threshold) : ""}" placeholder="例如 668.50 或 0.5" />
+          <label for="rule-threshold" id="rule-threshold-label">目标阈值（按 100 外币）<span aria-hidden="true">*</span></label>
+          <input id="rule-threshold" name="threshold" type="text" inputmode="decimal" required value="${escapeHtml(initialThreshold)}" placeholder="例如 668.50" />
+          <span class="field-hint" id="rule-threshold-hint"></span>
         </div>
         <div class="field">
           <label for="rule-cooldown">冷却时间（分钟）</label>
@@ -997,17 +1349,17 @@ function openRuleDialog(existing?: MonitorRule): void {
         <div class="choice-row">
           <label class="choice-item">
             <input type="radio" name="triggerMode" value="cooldown" ${initialMode === "cooldown" ? "checked" : ""} />
-            <span>冷却重复提醒（冷却期满仍满足则再次推送）</span>
+            <span>冷却重复提醒</span>
           </label>
           <label class="choice-item">
             <input type="radio" name="triggerMode" value="edge" ${initialMode === "edge" ? "checked" : ""} />
-            <span>边缘穿越触发（仅穿越阈值瞬间提醒一次）</span>
+            <span>边缘穿越触发（仅穿越瞬间提醒一次）</span>
           </label>
         </div>
       </fieldset>
 
       <fieldset class="group-box">
-        <legend>静默时段（可选，北京时间 Asia/Shanghai）</legend>
+        <legend>静默时段（可选，北京时间）</legend>
         <div class="form-grid">
           <div class="field">
             <label for="rule-quiet-start">开始时间</label>
@@ -1021,7 +1373,7 @@ function openRuleDialog(existing?: MonitorRule): void {
       </fieldset>
 
       <fieldset class="group-box">
-        <legend>绑定推送通道（可多选）</legend>
+        <legend>绑定推送通道</legend>
         ${
           state.channels.length
             ? `<div class="choice-row">
@@ -1055,26 +1407,65 @@ function openRuleDialog(existing?: MonitorRule): void {
   `;
 
   attachLightDismissFallback(dialog);
-  dialog.querySelector("#rule-close-x")?.addEventListener("click", () => dialog.close());
-  dialog.querySelector("#rule-cancel")?.addEventListener("click", () => dialog.close());
+  dialog
+    .querySelector("#rule-close-x")
+    ?.addEventListener("click", () => dialog.close());
+  dialog
+    .querySelector("#rule-cancel")
+    ?.addEventListener("click", () => dialog.close());
 
-  const bankSelect = dialog.querySelector("#rule-bank") as HTMLSelectElement;
-  const currencySelect = dialog.querySelector("#rule-currency") as HTMLSelectElement;
+  const bankSelect = dialog.querySelector<HTMLSelectElement>("#rule-bank")!;
+  const currencySelect =
+    dialog.querySelector<HTMLSelectElement>("#rule-currency")!;
+  const opSelect = dialog.querySelector<HTMLSelectElement>("#rule-operator")!;
+  const thresholdLabel = dialog.querySelector("#rule-threshold-label")!;
+  const thresholdHint = dialog.querySelector("#rule-threshold-hint")!;
+  const thresholdInput =
+    dialog.querySelector<HTMLInputElement>("#rule-threshold")!;
   const refEl = dialog.querySelector("#rule-live-ref")!;
+
+  const updateOperatorHints = () => {
+    const op = opSelect.value as RuleOperator;
+    if (op === "low_30d") {
+      thresholdLabel.innerHTML =
+        '容差百分比 (%) <span aria-hidden="true">*</span>';
+      thresholdHint.textContent =
+        "填 0 表示触及或跌破 30 天低点；填 0.2 表示距离低点 0.2% 内即提醒";
+      thresholdInput.placeholder = "0 或 0.2";
+      if (!thresholdInput.value) thresholdInput.value = "0.1";
+    } else if (op === "pct_up" || op === "pct_down") {
+      thresholdLabel.innerHTML =
+        '24h 变动幅度 (%) <span aria-hidden="true">*</span>';
+      thresholdHint.textContent = "例如 0.5 表示 24 小时波动达到 0.5%";
+      thresholdInput.placeholder = "例如 0.5";
+    } else {
+      thresholdLabel.innerHTML =
+        '目标阈值（每 100 外币）<span aria-hidden="true">*</span>';
+      thresholdHint.textContent = "";
+      thresholdInput.placeholder = "例如 668.50";
+    }
+  };
 
   const updateRefHint = () => {
     const q = findQuote(bankSelect.value as BankCode, currencySelect.value);
-    refEl.textContent = q
-      ? `当前参考（每100外币）：现汇买入 ${q.spotBuy ?? "—"} | 现汇卖出 ${q.spotSell ?? "—"} | 中间价 ${q.middleRate ?? "—"}`
-      : "当前暂无该银行该币种的历史快照";
+    const s = findStats30d(bankSelect.value as BankCode, currencySelect.value);
+    if (q) {
+      const lowTxt = s?.minSpotSell ? ` · 30日最低汇卖 ${s.minSpotSell}` : "";
+      refEl.textContent = `当前参考（每100外币）：汇买 ${q.spotBuy ?? "—"} · 汇卖 ${q.spotSell ?? "—"}${lowTxt}`;
+    } else {
+      refEl.textContent = "当前暂无该银行该币种的历史快照";
+    }
   };
+
+  updateOperatorHints();
   updateRefHint();
   bankSelect.addEventListener("change", updateRefHint);
   currencySelect.addEventListener("change", updateRefHint);
+  opSelect.addEventListener("change", updateOperatorHints);
 
-  const form = dialog.querySelector("#rule-form") as HTMLFormElement;
+  const form = dialog.querySelector<HTMLFormElement>("#rule-form")!;
   const errEl = dialog.querySelector("#rule-form-error")!;
-  const saveBtn = dialog.querySelector("#rule-save") as HTMLButtonElement;
+  const saveBtn = dialog.querySelector<HTMLButtonElement>("#rule-save")!;
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1120,7 +1511,9 @@ function openRuleDialog(existing?: MonitorRule): void {
 }
 
 function openChannelDialog(existing?: NotificationChannelView): void {
-  const dialog = document.getElementById("channel-dialog") as HTMLDialogElement | null;
+  const dialog = document.getElementById(
+    "channel-dialog",
+  ) as HTMLDialogElement | null;
   const body = document.getElementById("channel-dialog-body");
   if (!dialog || !body) return;
 
@@ -1128,7 +1521,11 @@ function openChannelDialog(existing?: NotificationChannelView): void {
   const barkCfg =
     existing?.type === "bark"
       ? (existing.config as BarkChannelConfig)
-      : { serverUrl: "https://api.day.app", group: "FX-Monitor", level: "active" as const };
+      : {
+          serverUrl: "https://api.day.app",
+          group: "FX-Monitor",
+          level: "active" as const,
+        };
   const smtpCfg =
     existing?.type === "smtp"
       ? (existing.config as SmtpChannelConfig)
@@ -1144,12 +1541,12 @@ function openChannelDialog(existing?: NotificationChannelView): void {
   body.innerHTML = `
     <div class="dialog-header">
       <h1 id="channel-dialog-title">${existing ? "编辑推送通道" : "新增推送通道"}</h1>
-      <button type="button" class="btn btn-sm" id="ch-close-x" aria-label="关闭弹窗">关闭</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="ch-close-x" aria-label="关闭弹窗">关闭</button>
     </div>
     <form id="channel-form" class="form-stack" method="post" novalidate>
       <div class="field">
         <label for="ch-name">通道名称 <span aria-hidden="true">*</span></label>
-        <input id="ch-name" name="name" type="text" required maxlength="60" autofocus value="${escapeHtml(existing?.name ?? "")}" placeholder="例如：iPhone Bark 或 QQ 邮箱提醒" />
+        <input id="ch-name" name="name" type="text" required maxlength="60" autofocus value="${escapeHtml(existing?.name ?? "")}" placeholder="例如：iPhone Bark 或 QQ 邮箱" />
       </div>
 
       <fieldset class="group-box">
@@ -1157,11 +1554,11 @@ function openChannelDialog(existing?: NotificationChannelView): void {
         <div class="choice-row">
           <label class="choice-item">
             <input type="radio" name="type" value="bark" ${currentType === "bark" ? "checked" : ""} ${existing ? "disabled" : ""} />
-            <span>Bark 推送（官方 / 自建）</span>
+            <span>Bark 推送</span>
           </label>
           <label class="choice-item">
             <input type="radio" name="type" value="smtp" ${currentType === "smtp" ? "checked" : ""} ${existing ? "disabled" : ""} />
-            <span>SMTP 邮件推送（465 TLS / 587 STARTTLS）</span>
+            <span>SMTP 邮件（465 TLS / 587 STARTTLS）</span>
           </label>
         </div>
       </fieldset>
@@ -1172,40 +1569,40 @@ function openChannelDialog(existing?: NotificationChannelView): void {
           <input id="bark-url" name="barkServerUrl" type="url" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(barkCfg.serverUrl)}" placeholder="https://api.day.app" />
         </div>
         <div class="field">
-          <label for="bark-key">Device Key ${existing ? "（留空保持原有密钥）" : '<span aria-hidden="true">*</span>'}</label>
+          <label for="bark-key">Device Key ${existing ? "（留空保持原值）" : '<span aria-hidden="true">*</span>'}</label>
           <div class="password-wrap">
-            <input id="bark-key" name="barkSecret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="${existing ? "已加密存储，留空则不修改" : "填入 Bark App 中的 Device Key"}" />
+            <input id="bark-key" name="barkSecret" type="password" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="${existing ? "已加密存储，留空则不修改" : "填入 Bark Device Key"}" />
             <button type="button" class="btn" data-toggle-pwd="bark-key" aria-pressed="false">显示</button>
           </div>
         </div>
         <div class="form-grid">
           <div class="field">
-            <label for="bark-group">消息分组 (Group)</label>
+            <label for="bark-group">消息分组</label>
             <input id="bark-group" name="barkGroup" type="text" value="${escapeHtml(barkCfg.group ?? "FX-Monitor")}" />
           </div>
           <div class="field">
             <label for="bark-level">提醒级别</label>
             <select id="bark-level" name="barkLevel">
               <option value="active" ${barkCfg.level === "active" ? "selected" : ""}>默认 (active)</option>
-              <option value="timeSensitive" ${barkCfg.level === "timeSensitive" ? "selected" : ""}>时效性通知 (timeSensitive)</option>
-              <option value="passive" ${barkCfg.level === "passive" ? "selected" : ""}>静默通知 (passive)</option>
+              <option value="timeSensitive" ${barkCfg.level === "timeSensitive" ? "selected" : ""}>时效性 (timeSensitive)</option>
+              <option value="passive" ${barkCfg.level === "passive" ? "selected" : ""}>静默 (passive)</option>
             </select>
           </div>
         </div>
         <div class="field">
           <label for="bark-sound">提示音（可选）</label>
-          <input id="bark-sound" name="barkSound" type="text" value="${escapeHtml(barkCfg.sound ?? "")}" placeholder="例如 minuet、bell（留空用默认）" />
+          <input id="bark-sound" name="barkSound" type="text" value="${escapeHtml(barkCfg.sound ?? "")}" placeholder="如 minuet、bell" />
         </div>
       </div>
 
       <div id="smtp-fields" class="form-stack" ${currentType === "smtp" ? "" : "hidden"}>
-        <div>
-          <div class="field-hint" style="margin-bottom:0.4rem;">常用邮箱一键填入：</div>
+        <div class="field">
+          <span class="field-hint">常用邮箱快捷填充</span>
           <div class="preset-row">
             <button type="button" class="btn btn-sm" data-smtp-preset="qq">QQ 邮箱 (465)</button>
             <button type="button" class="btn btn-sm" data-smtp-preset="163">163 邮箱 (465)</button>
-            <button type="button" class="btn btn-sm" data-smtp-preset="gmail">Gmail (587 STARTTLS)</button>
-            <button type="button" class="btn btn-sm" data-smtp-preset="outlook">Outlook (587 STARTTLS)</button>
+            <button type="button" class="btn btn-sm" data-smtp-preset="gmail">Gmail (587)</button>
+            <button type="button" class="btn btn-sm" data-smtp-preset="outlook">Outlook (587)</button>
           </div>
         </div>
 
@@ -1217,7 +1614,7 @@ function openChannelDialog(existing?: NotificationChannelView): void {
           <div class="field">
             <label for="smtp-port">端口（禁止 25）<span aria-hidden="true">*</span></label>
             <input id="smtp-port" name="smtpPort" type="text" inputmode="numeric" value="${String(smtpCfg.port)}" />
-            <span class="field-hint">支持 465 (TLS) 或 587 (STARTTLS)</span>
+            <span class="field-hint">推荐 465 (TLS) 或 587 (STARTTLS)</span>
           </div>
         </div>
 
@@ -1226,11 +1623,11 @@ function openChannelDialog(existing?: NotificationChannelView): void {
           <div class="choice-row">
             <label class="choice-item">
               <input type="radio" name="smtpSecureMode" value="implicit_tls" ${smtpCfg.secureMode === "implicit_tls" ? "checked" : ""} />
-              <span>隐式 TLS / SMTPS（常用端口 465）</span>
+              <span>隐式 TLS（端口 465）</span>
             </label>
             <label class="choice-item">
               <input type="radio" name="smtpSecureMode" value="starttls" ${smtpCfg.secureMode === "starttls" ? "checked" : ""} />
-              <span>STARTTLS 升级加密（常用端口 587）</span>
+              <span>STARTTLS（端口 587）</span>
             </label>
           </div>
         </fieldset>
@@ -1251,11 +1648,11 @@ function openChannelDialog(existing?: NotificationChannelView): void {
 
         <div class="form-grid">
           <div class="field">
-            <label for="smtp-from">发件人邮箱 (From) <span aria-hidden="true">*</span></label>
+            <label for="smtp-from">发件人 (From) <span aria-hidden="true">*</span></label>
             <input id="smtp-from" name="smtpFrom" type="email" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(smtpCfg.from)}" placeholder="your@qq.com" />
           </div>
           <div class="field">
-            <label for="smtp-to">收件人邮箱（逗号分隔）<span aria-hidden="true">*</span></label>
+            <label for="smtp-to">收件人（逗号分隔）<span aria-hidden="true">*</span></label>
             <input id="smtp-to" name="smtpTo" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(smtpCfg.to.join(", "))}" placeholder="receiver@example.com" />
           </div>
         </div>
@@ -1276,57 +1673,72 @@ function openChannelDialog(existing?: NotificationChannelView): void {
   `;
 
   attachLightDismissFallback(dialog);
-  dialog.querySelector("#ch-close-x")?.addEventListener("click", () => dialog.close());
-  dialog.querySelector("#ch-cancel")?.addEventListener("click", () => dialog.close());
+  dialog
+    .querySelector("#ch-close-x")
+    ?.addEventListener("click", () => dialog.close());
+  dialog
+    .querySelector("#ch-cancel")
+    ?.addEventListener("click", () => dialog.close());
 
-  const barkBox = dialog.querySelector("#bark-fields") as HTMLElement;
-  const smtpBox = dialog.querySelector("#smtp-fields") as HTMLElement;
+  const barkBox = dialog.querySelector<HTMLElement>("#bark-fields")!;
+  const smtpBox = dialog.querySelector<HTMLElement>("#smtp-fields")!;
 
-  dialog.querySelectorAll<HTMLInputElement>('input[name="type"]').forEach((radio) => {
-    radio.addEventListener("change", () => {
-      currentType = radio.value as ChannelType;
-      barkBox.hidden = currentType !== "bark";
-      smtpBox.hidden = currentType !== "smtp";
+  dialog
+    .querySelectorAll<HTMLInputElement>('input[name="type"]')
+    .forEach((radio) => {
+      radio.addEventListener("change", () => {
+        currentType = radio.value as ChannelType;
+        barkBox.hidden = currentType !== "bark";
+        smtpBox.hidden = currentType !== "smtp";
+      });
     });
-  });
 
-  dialog.querySelectorAll<HTMLButtonElement>("[data-toggle-pwd]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const targetId = btn.dataset.togglePwd!;
-      const inp = dialog.querySelector(`#${targetId}`) as HTMLInputElement | null;
-      if (!inp) return;
-      const showing = inp.type === "text";
-      inp.type = showing ? "password" : "text";
-      btn.setAttribute("aria-pressed", String(!showing));
-      btn.textContent = showing ? "显示" : "隐藏";
+  dialog
+    .querySelectorAll<HTMLButtonElement>("[data-toggle-pwd]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const inp = dialog.querySelector<HTMLInputElement>(
+          `#${btn.dataset.togglePwd!}`,
+        );
+        if (!inp) return;
+        const showing = inp.type === "text";
+        inp.type = showing ? "password" : "text";
+        btn.setAttribute("aria-pressed", String(!showing));
+        btn.textContent = showing ? "显示" : "隐藏";
+      });
     });
-  });
 
-  const presets: Record<string, { host: string; port: string; mode: "implicit_tls" | "starttls" }> = {
+  const presets: Record<
+    string,
+    { host: string; port: string; mode: "implicit_tls" | "starttls" }
+  > = {
     qq: { host: "smtp.qq.com", port: "465", mode: "implicit_tls" },
     "163": { host: "smtp.163.com", port: "465", mode: "implicit_tls" },
     gmail: { host: "smtp.gmail.com", port: "587", mode: "starttls" },
     outlook: { host: "smtp-mail.outlook.com", port: "587", mode: "starttls" },
   };
-  dialog.querySelectorAll<HTMLButtonElement>("[data-smtp-preset]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const p = presets[btn.dataset.smtpPreset!];
-      if (!p) return;
-      (dialog.querySelector("#smtp-host") as HTMLInputElement).value = p.host;
-      (dialog.querySelector("#smtp-port") as HTMLInputElement).value = p.port;
-      const modeRadio = dialog.querySelector(
-        `input[name="smtpSecureMode"][value="${p.mode}"]`,
-      ) as HTMLInputElement | null;
-      if (modeRadio) modeRadio.checked = true;
+  dialog
+    .querySelectorAll<HTMLButtonElement>("[data-smtp-preset]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = presets[btn.dataset.smtpPreset!];
+        if (!p) return;
+        dialog.querySelector<HTMLInputElement>("#smtp-host")!.value = p.host;
+        dialog.querySelector<HTMLInputElement>("#smtp-port")!.value = p.port;
+        const modeRadio = dialog.querySelector<HTMLInputElement>(
+          `input[name="smtpSecureMode"][value="${p.mode}"]`,
+        );
+        if (modeRadio) modeRadio.checked = true;
+      });
     });
-  });
 
-  const portInput = dialog.querySelector("#smtp-port") as HTMLInputElement;
+  const portInput = dialog.querySelector<HTMLInputElement>("#smtp-port")!;
   const errEl = dialog.querySelector("#channel-form-error")!;
   portInput.addEventListener("blur", () => {
     if (Number(portInput.value) === 25) {
-      portInput.setCustomValidity("Cloudflare Workers 禁用 25 端口，请使用 465 或 587");
-      errEl.textContent = "Cloudflare Workers 禁用 25 端口，请改用 465 (TLS) 或 587 (STARTTLS)";
+      portInput.setCustomValidity("Cloudflare Workers 禁用 25 端口");
+      errEl.textContent =
+        "Cloudflare Workers 禁用 25 端口，请改用 465 (TLS) 或 587 (STARTTLS)";
     } else {
       portInput.setCustomValidity("");
     }
@@ -1336,8 +1748,8 @@ function openChannelDialog(existing?: NotificationChannelView): void {
     errEl.textContent = "";
   });
 
-  const form = dialog.querySelector("#channel-form") as HTMLFormElement;
-  const saveBtn = dialog.querySelector("#ch-save") as HTMLButtonElement;
+  const form = dialog.querySelector<HTMLFormElement>("#channel-form")!;
+  const saveBtn = dialog.querySelector<HTMLButtonElement>("#ch-save")!;
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1360,7 +1772,8 @@ function openChannelDialog(existing?: NotificationChannelView): void {
     } else {
       const port = Number(fd.get("smtpPort"));
       if (port === 25) {
-        errEl.textContent = "Cloudflare Workers 禁用 25 端口，请改用 465 (TLS) 或 587 (STARTTLS)";
+        errEl.textContent =
+          "Cloudflare Workers 禁用 25 端口，请改用 465 (TLS) 或 587 (STARTTLS)";
         portInput.focus();
         return;
       }
@@ -1411,6 +1824,18 @@ function openChannelDialog(existing?: NotificationChannelView): void {
   dialog.showModal();
 }
 
+function bindCurrencySelectButtons(scope: ParentNode): void {
+  scope
+    .querySelectorAll<HTMLButtonElement>("[data-select-currency]")
+    .forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        state.selectedCurrency = btn.dataset.selectCurrency!;
+        await loadHistory();
+        renderApp();
+      });
+    });
+}
+
 function bindAppEvents(): void {
   document.querySelectorAll<HTMLButtonElement>("[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1428,12 +1853,12 @@ function bindAppEvents(): void {
       const failed = res.sources.filter((s) => !s.ok);
       if (failed.length > 0) {
         showToast(
-          `刷新完成（新增 ${res.insertedRates} 条，部分源失败：${failed.map((f) => f.bank).join(", ")}）`,
+          `刷新完成（新增 ${res.insertedRates} 条，异常源：${failed.map((f) => f.bank).join(", ")}）`,
           "error",
         );
       } else {
         showToast(
-          `抓取成功：新增 ${res.insertedRates} 条变化记录，发送 ${res.alertsSent} 条提醒`,
+          `已刷新：新增 ${res.insertedRates} 条变动，发送 ${res.alertsSent} 条提醒`,
           "ok",
         );
       }
@@ -1452,6 +1877,16 @@ function bindAppEvents(): void {
     showToast("已退出登录");
   });
 
+  document
+    .getElementById("btn-quick-low30-rule")
+    ?.addEventListener("click", () => {
+      openRuleDialog(undefined, {
+        operator: "low_30d",
+        name: `${BANKS[state.chartBank].shortName} ${state.selectedCurrency} 30天购汇低点`,
+        threshold: 0.1,
+      });
+    });
+
   document.querySelectorAll<HTMLButtonElement>("[data-unit]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.unitDivisor = btn.dataset.unit === "100" ? 100 : 1;
@@ -1459,123 +1894,165 @@ function bindAppEvents(): void {
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-select-currency]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      state.selectedCurrency = btn.dataset.selectCurrency!;
-      await loadHistory();
-      renderApp();
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-compare-mode]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.compareMode = btn.dataset.compareMode as CompareMode;
+        renderApp();
+      });
     });
-  });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-chart-bank]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      state.chartBank = btn.dataset.chartBank as BankCode;
-      await loadHistory();
-      renderApp();
+  bindCurrencySelectButtons(document);
+
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-chart-bank]")
+    .forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        state.chartBank = btn.dataset.chartBank as BankCode;
+        await loadHistory();
+        renderApp();
+      });
     });
-  });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-chart-range]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      state.chartRange = btn.dataset.chartRange as AppState["chartRange"];
-      await loadHistory();
-      renderApp();
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-chart-range]")
+    .forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        state.chartRange = btn.dataset.chartRange as AppState["chartRange"];
+        await loadHistory();
+        renderApp();
+      });
     });
-  });
 
-  const searchInput = document.getElementById("currency-filter") as HTMLInputElement | null;
+  // Incremental tbody update on search input (avoids full-app re-render jitter)
+  const searchInput = document.getElementById(
+    "currency-filter",
+  ) as HTMLInputElement | null;
   searchInput?.addEventListener("input", () => {
-    const pos = searchInput.selectionStart;
     state.searchQuery = searchInput.value;
-    renderApp();
-    const nextInput = document.getElementById("currency-filter") as HTMLInputElement | null;
-    if (nextInput) {
-      nextInput.focus();
-      if (pos !== null) nextInput.setSelectionRange(pos, pos);
+    const tbody = document.getElementById("compare-tbody");
+    if (tbody) {
+      tbody.innerHTML =
+        renderCompareTableRows() ||
+        `<tr><td colspan="${state.compareMode === "spread" ? 6 : 7}" class="empty-state">未找到匹配币种</td></tr>`;
+      bindCurrencySelectButtons(tbody);
     }
   });
 
-  document.getElementById("btn-new-rule")?.addEventListener("click", () => openRuleDialog());
-  document.querySelectorAll<HTMLButtonElement>("[data-edit-rule]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const rule = state.rules.find((r) => r.id === btn.dataset.editRule);
-      if (rule) openRuleDialog(rule);
+  document
+    .getElementById("btn-new-rule")
+    ?.addEventListener("click", () => openRuleDialog());
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-edit-rule]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rule = state.rules.find((r) => r.id === btn.dataset.editRule);
+        if (rule) openRuleDialog(rule);
+      });
     });
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-toggle-rule]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const rule = state.rules.find((r) => r.id === btn.dataset.toggleRule);
-      if (!rule) return;
-      try {
-        await api.updateRule(rule.id, { ...rule, enabled: !rule.enabled });
-        await loadAllData();
-        renderApp();
-        showToast(rule.enabled ? "规则已暂停" : "规则已启用", "ok");
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : "更新失败", "error");
-      }
-    });
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-delete-rule]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const rule = state.rules.find((r) => r.id === btn.dataset.deleteRule);
-      if (!rule) return;
-      openConfirmDialog("删除监控规则", `确定要删除规则「${rule.name}」吗？此操作不可撤销。`, async () => {
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-toggle-rule]")
+    .forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const rule = state.rules.find((r) => r.id === btn.dataset.toggleRule);
+        if (!rule) return;
         try {
-          await api.deleteRule(rule.id);
+          await api.updateRule(rule.id, { ...rule, enabled: !rule.enabled });
           await loadAllData();
           renderApp();
-          showToast("规则已删除", "ok");
+          showToast(rule.enabled ? "规则已暂停" : "规则已启用", "ok");
         } catch (err) {
-          showToast(err instanceof Error ? err.message : "删除失败", "error");
+          showToast(err instanceof Error ? err.message : "更新失败", "error");
         }
       });
     });
-  });
-
-  document.getElementById("btn-new-channel")?.addEventListener("click", () => openChannelDialog());
-  document.querySelectorAll<HTMLButtonElement>("[data-edit-channel]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ch = state.channels.find((c) => c.id === btn.dataset.editChannel);
-      if (ch) openChannelDialog(ch);
-    });
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-delete-channel]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const ch = state.channels.find((c) => c.id === btn.dataset.deleteChannel);
-      if (!ch) return;
-      openConfirmDialog("删除推送通道", `确定要删除推送通道「${ch.name}」吗？`, async () => {
-        try {
-          await api.deleteChannel(ch.id);
-          await loadAllData();
-          renderApp();
-          showToast("推送通道已删除", "ok");
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : "删除失败", "error");
-        }
-      });
-    });
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-test-channel]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.testChannel!;
-      state.testingChannelId = id;
-      renderApp();
-      try {
-        await api.testChannel(id);
-        showToast("测试推送发送成功，请检查 Bark / 邮箱收件箱", "ok");
-      } catch (err) {
-        showToast(
-          `测试推送失败：${err instanceof Error ? err.message : String(err)}`,
-          "error",
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-delete-rule]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rule = state.rules.find((r) => r.id === btn.dataset.deleteRule);
+        if (!rule) return;
+        openConfirmDialog(
+          "删除监控规则",
+          `确定要删除规则「${rule.name}」吗？`,
+          async () => {
+            try {
+              await api.deleteRule(rule.id);
+              await loadAllData();
+              renderApp();
+              showToast("规则已删除", "ok");
+            } catch (err) {
+              showToast(
+                err instanceof Error ? err.message : "删除失败",
+                "error",
+              );
+            }
+          },
         );
-      } finally {
-        state.testingChannelId = null;
-        await loadAllData();
-        renderApp();
-      }
+      });
     });
-  });
+
+  document
+    .getElementById("btn-new-channel")
+    ?.addEventListener("click", () => openChannelDialog());
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-edit-channel]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ch = state.channels.find((c) => c.id === btn.dataset.editChannel);
+        if (ch) openChannelDialog(ch);
+      });
+    });
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-delete-channel]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ch = state.channels.find(
+          (c) => c.id === btn.dataset.deleteChannel,
+        );
+        if (!ch) return;
+        openConfirmDialog(
+          "删除推送通道",
+          `确定要删除推送通道「${ch.name}」吗？`,
+          async () => {
+            try {
+              await api.deleteChannel(ch.id);
+              await loadAllData();
+              renderApp();
+              showToast("推送通道已删除", "ok");
+            } catch (err) {
+              showToast(
+                err instanceof Error ? err.message : "删除失败",
+                "error",
+              );
+            }
+          },
+        );
+      });
+    });
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-test-channel]")
+    .forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.testChannel!;
+        state.testingChannelId = id;
+        renderApp();
+        try {
+          await api.testChannel(id);
+          showToast("测试推送已发送", "ok");
+        } catch (err) {
+          showToast(
+            `测试推送失败：${err instanceof Error ? err.message : String(err)}`,
+            "error",
+          );
+        } finally {
+          state.testingChannelId = null;
+          await loadAllData();
+          renderApp();
+        }
+      });
+    });
 }
 
 async function bootstrap(): Promise<void> {

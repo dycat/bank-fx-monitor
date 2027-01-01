@@ -14,6 +14,7 @@ import {
   createRule,
   deleteChannelRow,
   deleteRule,
+  get30DayStats,
   getChannelRowById,
   getLatestRates,
   getRateHistory,
@@ -28,6 +29,7 @@ import {
   updateRule,
   type UpsertRuleInput,
 } from "./db/repository";
+import { parseRuleThreshold } from "./engine/evaluator";
 import { dispatchToChannel, runSyncAndEvaluate } from "./engine/sync";
 import type { WorkerEnv } from "./env";
 import {
@@ -55,6 +57,7 @@ const VALID_OPERATORS = new Set<RuleOperator>([
   "lte",
   "pct_up",
   "pct_down",
+  "low_30d",
 ]);
 const VALID_MODES = new Set<TriggerMode>(["cooldown", "edge"]);
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -85,10 +88,7 @@ function parseRulePayload(body: Record<string, unknown>): UpsertRuleInput {
     throw new Error("不支持的触发条件");
   }
 
-  const threshold = Number(body.threshold);
-  if (!Number.isFinite(threshold) || threshold <= 0) {
-    throw new Error("目标阈值必须为大于 0 的数字");
-  }
+  const threshold = parseRuleThreshold(operator, body.threshold);
 
   const triggerMode = String(body.triggerMode ?? "cooldown") as TriggerMode;
   if (!VALID_MODES.has(triggerMode)) {
@@ -317,14 +317,16 @@ app.use("/api/*", async (c, next) => {
 });
 
 app.get("/api/rates/latest", async (c) => {
-  const [rates, sources] = await Promise.all([
+  const [rates, sources, stats30d] = await Promise.all([
     getLatestRates(c.env.DB),
     getSourceStatuses(c.env.DB),
+    get30DayStats(c.env.DB),
   ]);
   return c.json({
     banks: BANKS,
     sources,
     rates,
+    stats30d,
   });
 });
 
