@@ -14,8 +14,7 @@ function isPrivateOrLocalHost(rawHostname: string): boolean {
     host === "::1" ||
     host === "::" ||
     host.startsWith("::ffff:") ||
-    host.startsWith("fc") ||
-    host.startsWith("fd") ||
+    /^f[cd][0-9a-f]{2}:/.test(host) ||
     /^fe[89ab][0-9a-f]:/.test(host)
   ) {
     return true;

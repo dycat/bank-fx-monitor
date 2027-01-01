@@ -211,13 +211,21 @@ describe("notify-hub notifier", () => {
       ).toThrow();
     }
 
-    expect(() =>
-      validateNotifyHubConfig({
-        mode: "http",
-        serverUrl: "https://notify.example.com/hub/",
-        topic: "fx-monitor",
-      }),
-    ).not.toThrow();
+    for (const okUrl of [
+      "https://notify.example.com/hub/",
+      "https://fc-notify.example.com",
+      "https://fd-hub.workers.dev",
+    ]) {
+      expect(
+        () =>
+          validateNotifyHubConfig({
+            mode: "http",
+            serverUrl: okUrl,
+            topic: "fx-monitor",
+          }),
+        `expected allow for ${okUrl}`,
+      ).not.toThrow();
+    }
 
     expect(() =>
       validateNotifyHubConfig({
