@@ -72,6 +72,13 @@ npx wrangler secret put ADMIN_PASSWORD --name bank-fx-monitor
 npx wrangler secret put SESSION_SECRET --name bank-fx-monitor
 ```
 
+### 定时采集配置（兼容 Cloudflare Free 5 Cron 限额）
+
+为避免占用 Cloudflare Free 账户仅有的 5 个 Cron Trigger 配额，项目默认通过 **GitHub Actions 定时任务**（`.github/workflows/sync.yml`，每 5 分钟执行一次）调用带密钥认证的 `POST /api/cron/sync` 接口（并在每日 UTC 03:00–03:09 自动清理超期历史数据）：
+
+1. 在 Cloudflare Worker 设置 `CRON_SECRET` Secret；
+2. 在 GitHub 仓库 Settings → Secrets → Actions 设置同值的 `FX_CRON_SECRET`（以及可选的 `FX_MONITOR_URL`）。
+
 ## 测试与校验
 
 ```bash
