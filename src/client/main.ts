@@ -1504,6 +1504,7 @@ function openChannelDialog(existing?: NotificationChannelView): void {
     notify_hub: NotifyHubChannelConfig;
     bark: BarkChannelConfig;
     smtp: SmtpChannelConfig;
+    smtpPortText: string;
     secrets: Record<ChannelType, string>;
   };
 
@@ -1551,6 +1552,10 @@ function openChannelDialog(existing?: NotificationChannelView): void {
             from: "",
             to: [],
           },
+    smtpPortText:
+      existing?.type === "smtp"
+        ? String((existing.config as SmtpChannelConfig).port)
+        : "465",
     secrets: {
       notify_hub: "",
       bark: "",
@@ -1589,7 +1594,7 @@ function openChannelDialog(existing?: NotificationChannelView): void {
       drafts.secrets.bark = String(fd.get("barkSecret") ?? "");
     } else {
       drafts.smtp.host = String(fd.get("smtpHost") ?? "");
-      drafts.smtp.port = Number(fd.get("smtpPort") ?? 465) || 465;
+      drafts.smtpPortText = String(fd.get("smtpPort") ?? "");
       drafts.smtp.secureMode =
         String(fd.get("smtpSecureMode") ?? "implicit_tls") === "starttls"
           ? "starttls"
@@ -1726,7 +1731,7 @@ function openChannelDialog(existing?: NotificationChannelView): void {
         </div>
         <div class="field">
           <label for="smtp-port">端口 <span aria-hidden="true">*</span></label>
-          <input id="smtp-port" name="smtpPort" type="text" inputmode="numeric" value="${String(cfg.port)}" />
+          <input id="smtp-port" name="smtpPort" type="text" inputmode="numeric" value="${escapeHtml(drafts.smtpPortText)}" />
         </div>
       </div>
       <div class="field">
@@ -1946,14 +1951,27 @@ function openChannelDialog(existing?: NotificationChannelView): void {
         secret = drafts.secrets.bark.trim();
       } else {
         const cfg = drafts.smtp;
-        if (cfg.port === 25) {
+        const rawPort = drafts.smtpPortText.trim();
+        const port = Number(rawPort);
+        if (
+          !rawPort ||
+          !/^\d+$/.test(rawPort) ||
+          !Number.isInteger(port) ||
+          port < 1 ||
+          port > 65535
+        ) {
+          errEl.textContent = "端口需为 1–65535 的整数";
+          portInput?.focus();
+          return;
+        }
+        if (port === 25) {
           errEl.textContent = "禁用 25 端口，请使用 465 或 587";
           portInput?.focus();
           return;
         }
         config = {
           host: cfg.host.trim(),
-          port: cfg.port,
+          port,
           secureMode: cfg.secureMode,
           username: cfg.username.trim(),
           from: cfg.from.trim(),
