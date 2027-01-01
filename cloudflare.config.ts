@@ -18,6 +18,7 @@ export default defineConfig({
     },
     env: {
       DB: bindings.d1({ name: "bank-fx-monitor-db" }),
+      NOTIFY_HUB: bindings.worker({ worker: "notify-hub" }),
       RETENTION_DAYS: bindings.text("90"),
       CF_ACCESS_TEAM_DOMAIN: bindings.text(""),
       CF_ACCESS_AUD: bindings.text(""),

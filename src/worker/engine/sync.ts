@@ -1,6 +1,7 @@
 import type {
   BarkChannelConfig,
   FxRateQuote,
+  NotifyHubChannelConfig,
   SmtpChannelConfig,
 } from "../../shared/types";
 import { fetchAllBankRates } from "../adapters";
@@ -18,6 +19,7 @@ import {
 import type { WorkerEnv } from "../env";
 import { decryptSecret } from "../lib/crypto";
 import { sendBarkNotification } from "../notifiers/bark";
+import { sendNotifyHubNotification } from "../notifiers/notifyHub";
 import { sendSmtpNotification } from "../notifiers/smtp";
 import type { AlertMessagePayload } from "../notifiers/types";
 import { buildAlertMessage, evaluateRuleDecision } from "./evaluator";
@@ -44,6 +46,7 @@ export async function dispatchToChannel(
   channel: ChannelRow,
   payload: AlertMessagePayload,
   encryptionKey: string,
+  notifyHubService?: Fetcher,
 ): Promise<void> {
   const secret = await decryptSecret(
     channel.secret_ciphertext,
@@ -56,6 +59,11 @@ export async function dispatchToChannel(
   } else if (channel.type === "smtp") {
     const cfg = JSON.parse(channel.config_json) as SmtpChannelConfig;
     await sendSmtpNotification(cfg, secret, payload);
+  } else if (channel.type === "notify_hub") {
+    const cfg = JSON.parse(channel.config_json) as NotifyHubChannelConfig;
+    await sendNotifyHubNotification(cfg, secret, payload, {
+      serviceBinding: notifyHubService,
+    });
   } else {
     throw new Error(`Unsupported notification channel type: ${String(channel.type)}`);
   }
@@ -205,7 +213,7 @@ export async function runSyncAndEvaluate(
         if (!encryptionKey) {
           throw new Error("ENCRYPTION_KEY secret is not configured");
         }
-        await dispatchToChannel(channel, message, encryptionKey);
+        await dispatchToChannel(channel, message, encryptionKey, env.NOTIFY_HUB);
         anySent = true;
         alertsSent += 1;
         await insertAlertLog(env.DB, {
