@@ -7,7 +7,9 @@ import type {
   MonitorRule,
   NotificationChannelView,
   Rate30DayStats,
+  ReferenceRateRecord,
   SourceStatus,
+  SpreadHistoryStats,
 } from "../shared/types";
 
 export interface AuthMeResponse extends AuthUser {
@@ -18,6 +20,8 @@ export interface LatestRatesResponse {
   sources: SourceStatus[];
   rates: FxRateRecord[];
   stats30d: Rate30DayStats[];
+  referenceRates?: ReferenceRateRecord[];
+  spreadStats30d?: SpreadHistoryStats[];
 }
 
 export interface HistoryResponse {
@@ -25,6 +29,7 @@ export interface HistoryResponse {
   currency: string;
   range: string;
   history: FxRateRecord[];
+  referenceHistory?: ReferenceRateRecord[];
 }
 
 export class ApiError extends Error {

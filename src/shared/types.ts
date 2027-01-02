@@ -161,7 +161,9 @@ export interface MonitorRule {
   timezone: string;
   channelIds: string[];
   enabled: boolean;
+  dedupSamePrice?: boolean;
   lastTriggeredAt: string | null;
+  lastTriggeredValue?: number | null;
   lastConditionMet: boolean;
   createdAt: string;
   updatedAt: string;
@@ -208,4 +210,32 @@ export interface Rate30DayStats {
   cashBuyCount?: number;
   middleRateCount?: number;
   firstFetchedAt: string | null;
+}
+
+export type ReferenceRateSource = "cfets_parity" | "boc_conversion";
+
+export interface ReferenceRateRecord {
+  source: ReferenceRateSource;
+  currency: string;
+  unit: number;
+  rate: number;
+  rateDate: string;
+  publishedAt: string;
+  fetchedAt: string;
+}
+
+export interface SpreadHistoryStats {
+  bank: BankCode;
+  currency: string;
+  sampleCount: number;
+  minSpreadBps: number;
+  avgSpreadBps: number;
+  maxSpreadBps: number;
+  stdSpreadBps: number;
+  p15SpreadBps: number;
+  p85SpreadBps: number;
+  weekdayAvgSpreadBps: number | null;
+  weekendAvgSpreadBps: number | null;
+  weekdaySamples: number;
+  weekendSamples: number;
 }

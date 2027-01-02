@@ -110,6 +110,7 @@ export type AlertSkipReason =
   | "missing_baseline"
   | "condition_not_met"
   | "edge_already_met"
+  | "same_price"
   | "cooldown"
   | "quiet_hours";
 
@@ -213,6 +214,22 @@ export function evaluateRuleDecision(params: {
       actualValue,
       pctChange,
       skipReason: "edge_already_met",
+    };
+  }
+
+  if (
+    rule.dedupSamePrice === true &&
+    rule.lastTriggeredValue !== null &&
+    rule.lastTriggeredValue !== undefined &&
+    Number.isFinite(rule.lastTriggeredValue) &&
+    Math.abs(actualValue - rule.lastTriggeredValue) < 1e-6
+  ) {
+    return {
+      conditionMet: true,
+      shouldNotify: false,
+      actualValue,
+      pctChange,
+      skipReason: "same_price",
     };
   }
 
