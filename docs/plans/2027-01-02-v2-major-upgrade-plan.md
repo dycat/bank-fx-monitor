@@ -1,6 +1,6 @@
 # Bank FX Monitor v2.0 Major Upgrade Plan
 
-- **Status:** In Progress (Phase 1 & 2 approved)
+- **Status:** Phase 1 Merged (PR #7) · Phase 2 Implemented (PR #8)
 - **Date:** 2027-01-02
 - **Scope:** FX spread analysis methodology upgrade, official & composite middle-rate benchmarking, decision-grade dashboard/charts, rule engine v2, and phased roadmap.
 
