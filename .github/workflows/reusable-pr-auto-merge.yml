@@ -1,0 +1,252 @@
+name: Reusable PR Auto-Merge on Review
+
+on:
+  workflow_call:
+    inputs:
+      ci_workflow_name:
+        description: "Exact name of the CI workflow that must succeed on HEAD"
+        required: false
+        type: string
+        default: "CI"
+      base_branch:
+        description: "Allowed target base branch for auto-merge"
+        required: false
+        type: string
+        default: "main"
+      merge_method:
+        description: "GitHub merge method: squash, merge, or rebase"
+        required: false
+        type: string
+        default: "squash"
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate Gemini App review verdict and CI checks
+        uses: actions/github-script@v7
+        env:
+          CI_WORKFLOW_NAME: ${{ inputs.ci_workflow_name }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+            const VALID_MERGE_METHODS = new Set(["squash", "merge", "rebase"]);
+
+            const ciWorkflowName = (process.env.CI_WORKFLOW_NAME || "CI").trim();
+            const baseBranch = (process.env.BASE_BRANCH || "main").trim();
+            const mergeMethod = (process.env.MERGE_METHOD || "squash").trim();
+
+            if (!ciWorkflowName) {
+              core.setFailed("ci_workflow_name input must be non-empty.");
+              return;
+            }
+            if (!baseBranch) {
+              core.setFailed("base_branch input must be non-empty.");
+              return;
+            }
+            if (!VALID_MERGE_METHODS.has(mergeMethod)) {
+              core.setFailed(`Invalid merge_method '${mergeMethod}'. Must be squash, merge, or rebase.`);
+              return;
+            }
+
+            function parseGeminiReviewMarker(body) {
+              if (!body || typeof body !== "string") return null;
+              const matches = Array.from(
+                body.matchAll(/<!--\s*gemini-app-pr-review:\s*([^>]+?)\s*-->/gi),
+              );
+              const lastMatch = matches[matches.length - 1];
+              if (!lastMatch) return null;
+              const fields = {};
+              for (const token of lastMatch[1].trim().split(/\s+/)) {
+                const eq = token.indexOf("=");
+                if (eq > 0) {
+                  fields[token.slice(0, eq).toLowerCase()] = token.slice(eq + 1);
+                }
+              }
+              return fields;
+            }
+
+            async function resolvePullRequestNumbers() {
+              if (context.eventName === "pull_request_review") {
+                const num = context.payload.pull_request?.number;
+                return num ? [num] : [];
+              }
+              if (context.eventName === "workflow_run") {
+                const run = context.payload.workflow_run;
+                if (!run || run.conclusion !== "success") {
+                  core.info(`CI workflow_run conclusion is ${run?.conclusion}; skipping.`);
+                  return [];
+                }
+                const nums = new Set(
+                  (run.pull_requests || []).map((p) => p.number).filter(Boolean),
+                );
+                if (nums.size === 0 && run.head_branch) {
+                  const { data: openPrs } = await github.rest.pulls.list({
+                    owner,
+                    repo,
+                    state: "open",
+                    head: `${owner}:${run.head_branch}`,
+                    per_page: 10,
+                  });
+                  for (const pr of openPrs) {
+                    if (pr.head.sha === run.head_sha) nums.add(pr.number);
+                  }
+                }
+                return Array.from(nums);
+              }
+              core.info(`Unsupported triggering event '${context.eventName}'; skipping.`);
+              return [];
+            }
+
+            const prNumbers = await resolvePullRequestNumbers();
+            if (prNumbers.length === 0) {
+              core.info("No matching open pull request found for this event.");
+              return;
+            }
+
+            for (const pull_number of prNumbers) {
+              let { data: pr } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number,
+              });
+
+              if (pr.state !== "open" || pr.merged) {
+                core.info(`PR #${pull_number} is already closed/merged; skipping.`);
+                continue;
+              }
+              if (pr.draft) {
+                core.info(`PR #${pull_number} is a draft; skipping.`);
+                continue;
+              }
+              if (pr.base.ref !== baseBranch) {
+                core.info(`PR #${pull_number} targets ${pr.base.ref} (not ${baseBranch}); skipping.`);
+                continue;
+              }
+              if (pr.head.repo?.full_name !== `${owner}/${repo}`) {
+                core.info(`PR #${pull_number} is from an external fork; refusing auto-merge.`);
+                continue;
+              }
+
+              const headSha = pr.head.sha;
+              const expectedTarget = `pr:${owner}/${repo}#${pull_number}`.toLowerCase();
+
+              // 1. Verify latest trusted non-dismissed Gemini App review for current HEAD SHA
+              const reviews = await github.paginate(github.rest.pulls.listReviews, {
+                owner,
+                repo,
+                pull_number,
+                per_page: 100,
+              });
+
+              const trustedReviewsForHead = reviews
+                .filter((r) => {
+                  const isTrustedAuthor =
+                    r.user?.login === owner ||
+                    TRUSTED_ASSOCIATIONS.has(r.author_association);
+                  return (
+                    isTrustedAuthor &&
+                    r.state !== "DISMISSED" &&
+                    r.commit_id === headSha
+                  );
+                })
+                .sort((a, b) => a.id - b.id);
+
+              let latestMarker = null;
+              let latestMarkerReviewId = -1;
+              for (const r of trustedReviewsForHead) {
+                const marker = parseGeminiReviewMarker(r.body);
+                if (!marker) continue;
+                if ((marker.target || "").toLowerCase() !== expectedTarget) continue;
+                if (marker.sha !== headSha) continue;
+                latestMarker = marker;
+                latestMarkerReviewId = r.id;
+              }
+
+              if (!latestMarker) {
+                core.info(`PR #${pull_number}: No trusted Gemini App review found for HEAD ${headSha.slice(0, 7)}.`);
+                continue;
+              }
+
+              if ((latestMarker.verdict || "").toLowerCase() !== "approved") {
+                core.info(`PR #${pull_number}: Latest Gemini App verdict is '${latestMarker.verdict}' (not approved); leaving open for auto-fix.`);
+                continue;
+              }
+
+              const blockingAfterApproval = trustedReviewsForHead.some(
+                (r) =>
+                  r.id >= latestMarkerReviewId &&
+                  r.state === "CHANGES_REQUESTED",
+              );
+              if (blockingAfterApproval) {
+                core.info(`PR #${pull_number}: Blocking CHANGES_REQUESTED review present on HEAD; skipping merge.`);
+                continue;
+              }
+
+              // 2. Verify latest configured CI workflow run on current HEAD SHA succeeded
+              const { data: runsData } = await github.rest.actions.listWorkflowRunsForRepo({
+                owner,
+                repo,
+                head_sha: headSha,
+                per_page: 30,
+              });
+              const ciRuns = runsData.workflow_runs
+                .filter((r) => r.name === ciWorkflowName)
+                .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+              const latestCi = ciRuns[ciRuns.length - 1];
+
+              if (!latestCi || latestCi.status !== "completed" || latestCi.conclusion !== "success") {
+                core.info(
+                  `PR #${pull_number}: Latest '${ciWorkflowName}' run for ${headSha.slice(0, 7)} is not green (status=${latestCi?.status}, conclusion=${latestCi?.conclusion}).`,
+                );
+                continue;
+              }
+
+              // 3. Ensure PR is cleanly mergeable (retry once if GitHub is still computing mergeability)
+              if (pr.mergeable === null) {
+                await new Promise((resolve) => setTimeout(resolve, 3000));
+                const refreshed = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number,
+                });
+                pr = refreshed.data;
+              }
+              if (pr.mergeable !== true) {
+                core.info(`PR #${pull_number}: mergeable=${pr.mergeable} (state=${pr.mergeable_state}); skipping.`);
+                continue;
+              }
+
+              // 4. Atomic merge pinned to headSha + safe branch cleanup
+              core.info(`PR #${pull_number}: Review approved & '${ciWorkflowName}' green for ${headSha.slice(0, 7)}. Merging via ${mergeMethod}...`);
+              const mergeRes = await github.rest.pulls.merge({
+                owner,
+                repo,
+                pull_number,
+                sha: headSha,
+                merge_method: mergeMethod,
+              });
+
+              core.info(`PR #${pull_number} merged cleanly: ${mergeRes.data.sha}`);
+
+              if (pr.head.ref && pr.head.ref !== pr.base.ref) {
+                try {
+                  await github.rest.git.deleteRef({
+                    owner,
+                    repo,
+                    ref: `heads/${pr.head.ref}`,
+                  });
+                  core.info(`Deleted merged branch ${pr.head.ref}.`);
+                } catch (err) {
+                  core.info(`Branch ${pr.head.ref} cleanup skipped: ${err.message}`);
+                }
+              }
+            }
