@@ -11,7 +11,6 @@ permissions:
   contents: write
   pull-requests: write
   actions: read
-  checks: read
 
 concurrency:
   group: pr-auto-merge-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.run_id }}
@@ -30,10 +29,13 @@ jobs:
 
             function parseGeminiReviewMarker(body) {
               if (!body || typeof body !== "string") return null;
-              const match = /<!--\s*gemini-app-pr-review:\s*([^>]+?)\s*-->/i.exec(body);
-              if (!match) return null;
+              const matches = Array.from(
+                body.matchAll(/<!--\s*gemini-app-pr-review:\s*([^>]+?)\s*-->/gi),
+              );
+              const lastMatch = matches[matches.length - 1];
+              if (!lastMatch) return null;
               const fields = {};
-              for (const token of match[1].trim().split(/\s+/)) {
+              for (const token of lastMatch[1].trim().split(/\s+/)) {
                 const eq = token.indexOf("=");
                 if (eq > 0) {
                   fields[token.slice(0, eq).toLowerCase()] = token.slice(eq + 1);
@@ -119,7 +121,11 @@ jobs:
                   const isTrustedAuthor =
                     r.user?.login === owner ||
                     TRUSTED_ASSOCIATIONS.has(r.author_association);
-                  return isTrustedAuthor;
+                  return (
+                    isTrustedAuthor &&
+                    r.state !== "DISMISSED" &&
+                    r.commit_id === headSha
+                  );
                 })
                 .sort((a, b) => a.id - b.id);
 
@@ -147,7 +153,6 @@ jobs:
               const blockingAfterApproval = trustedReviewsForHead.some(
                 (r) =>
                   r.id >= latestMarkerReviewId &&
-                  r.commit_id === headSha &&
                   r.state === "CHANGES_REQUESTED",
               );
               if (blockingAfterApproval) {
@@ -201,14 +206,16 @@ jobs:
 
               core.info(`PR #${pull_number} merged cleanly: ${mergeRes.data.sha}`);
 
-              try {
-                await github.rest.git.deleteRef({
-                  owner,
-                  repo,
-                  ref: `heads/${pr.head.ref}`,
-                });
-                core.info(`Deleted merged branch ${pr.head.ref}.`);
-              } catch (err) {
-                core.info(`Branch ${pr.head.ref} cleanup skipped: ${err.message}`);
+              if (pr.head.ref && pr.head.ref !== pr.base.ref) {
+                try {
+                  await github.rest.git.deleteRef({
+                    owner,
+                    repo,
+                    ref: `heads/${pr.head.ref}`,
+                  });
+                  core.info(`Deleted merged branch ${pr.head.ref}.`);
+                } catch (err) {
+                  core.info(`Branch ${pr.head.ref} cleanup skipped: ${err.message}`);
+                }
               }
             }
