@@ -215,4 +215,72 @@ describe("Monitor rule evaluation engine", () => {
     expect(quietDecision.shouldNotify).toBe(false);
     expect(quietDecision.skipReason).toBe("quiet_hours");
   });
+
+  it("skips duplicate alert when dedupSamePrice is enabled and actualValue equals lastTriggeredValue", () => {
+    const now = new Date("2027-01-01T05:00:00.000Z"); // well past cooldown
+
+    const samePriceSkipped = evaluateRuleDecision({
+      rule: makeRule({
+        dedupSamePrice: true,
+        lastTriggeredAt: "2027-01-01T02:00:00.000Z",
+        lastTriggeredValue: 667.645,
+      }),
+      quote: SAMPLE_QUOTE,
+      baselineValue: null,
+      now,
+    });
+    expect(samePriceSkipped.conditionMet).toBe(true);
+    expect(samePriceSkipped.shouldNotify).toBe(false);
+    expect(samePriceSkipped.skipReason).toBe("same_price");
+
+    // Price moved to a new value (667.20) -> should notify again
+    const newPriceNotified = evaluateRuleDecision({
+      rule: makeRule({
+        dedupSamePrice: true,
+        lastTriggeredAt: "2027-01-01T02:00:00.000Z",
+        lastTriggeredValue: 667.645,
+      }),
+      quote: { ...SAMPLE_QUOTE, spotSell: 667.2 },
+      baselineValue: null,
+      now,
+    });
+    expect(newPriceNotified.conditionMet).toBe(true);
+    expect(newPriceNotified.shouldNotify).toBe(true);
+
+    // dedupSamePrice disabled -> allows re-notifying same price after cooldown
+    const dedupOffAllowed = evaluateRuleDecision({
+      rule: makeRule({
+        dedupSamePrice: false,
+        lastTriggeredAt: "2027-01-01T02:00:00.000Z",
+        lastTriggeredValue: 667.645,
+      }),
+      quote: SAMPLE_QUOTE,
+      baselineValue: null,
+      now,
+    });
+    expect(dedupOffAllowed.conditionMet).toBe(true);
+    expect(dedupOffAllowed.shouldNotify).toBe(true);
+  });
+
+  it("reports negative pctChange when breaking below prior 30-day low", () => {
+    const now = new Date("2027-01-01T05:00:00.000Z");
+    const breakout = evaluateRuleDecision({
+      rule: makeRule({
+        operator: "low_30d",
+        threshold: 0.1,
+        dedupSamePrice: true,
+        lastTriggeredAt: "2027-01-01T02:00:00.000Z",
+        lastTriggeredValue: 668.0,
+      }),
+      quote: SAMPLE_QUOTE, // spotSell = 667.645
+      baselineValue: null,
+      min30dValue: 668.0,
+      sampleCount30d: 10,
+      now,
+    });
+    expect(breakout.conditionMet).toBe(true);
+    expect(breakout.shouldNotify).toBe(true);
+    expect(breakout.pctChange).toBeLessThan(0);
+    expect(breakout.pctChange).toBeCloseTo(-0.0531, 3);
+  });
 });

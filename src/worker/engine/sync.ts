@@ -2,9 +2,14 @@ import type {
   BarkChannelConfig,
   FxRateQuote,
   NotifyHubChannelConfig,
+  ReferenceRateRecord,
   SmtpChannelConfig,
 } from "../../shared/types";
 import { fetchAllBankRates } from "../adapters";
+import {
+  extractBocConversionReferences,
+  fetchCfetsParityRates,
+} from "../adapters/cfets";
 import {
   get30DayStats,
   getBaselineRate24h,
@@ -13,6 +18,7 @@ import {
   listEnabledRules,
   saveRatesWithChangeDetection,
   updateRuleEvaluationState,
+  upsertReferenceRates,
   upsertSourceStatus,
   type ChannelRow,
 } from "../db/repository";
@@ -22,7 +28,11 @@ import { sendBarkNotification } from "../notifiers/bark";
 import { sendNotifyHubNotification } from "../notifiers/notifyHub";
 import { sendSmtpNotification } from "../notifiers/smtp";
 import type { AlertMessagePayload } from "../notifiers/types";
-import { buildAlertMessage, evaluateRuleDecision } from "./evaluator";
+import {
+  buildAlertMessage,
+  evaluateRuleDecision,
+  extractRateValue,
+} from "./evaluator";
 
 export interface SyncRunSummary {
   fetchedAt: string;
@@ -36,6 +46,7 @@ export interface SyncRunSummary {
   insertedRates: number;
   skippedUnchanged: number;
   rejectedAnomalies: number;
+  referenceRatesUpserted: number;
   evaluatedRules: number;
   alertsSent: number;
   alertsFailed: number;
@@ -93,20 +104,50 @@ export async function runSyncAndEvaluate(
     }
   }
 
+  // Read prior 30-day baselines BEFORE inserting current quotes so fresh 30d-low breakouts
+  // compute a true negative pctChange against the prior window minimum.
+  const priorStats30d = await get30DayStats(env.DB, now);
   const saveStats = await saveRatesWithChangeDetection(env.DB, allQuotes);
   const quoteMap = new Map<string, FxRateQuote>();
   for (const quote of saveStats.acceptedQuotes) {
     quoteMap.set(`${quote.bank}:${quote.currency}`, quote);
   }
 
-  const [rules, channels, stats30d] = await Promise.all([
+  // Sync official central parity (CFETS) + BOC conversion rate fallback non-fatally
+  let referenceRatesUpserted = 0;
+  try {
+    const refs: ReferenceRateRecord[] = [];
+    try {
+      const cfetsRefs = await fetchCfetsParityRates();
+      refs.push(...cfetsRefs);
+    } catch (err) {
+      console.warn(
+        JSON.stringify({
+          event: "cfets_parity_fetch_failed",
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    }
+    refs.push(...extractBocConversionReferences(saveStats.acceptedQuotes));
+    if (refs.length > 0) {
+      referenceRatesUpserted = await upsertReferenceRates(env.DB, refs);
+    }
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        event: "reference_rates_upsert_failed",
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+
+  const [rules, channels] = await Promise.all([
     listEnabledRules(env.DB),
     listChannels(env.DB),
-    get30DayStats(env.DB, now),
   ]);
   const channelMap = new Map(channels.map((ch) => [ch.id, ch]));
-  const stats30dMap = new Map(
-    stats30d.map((s) => [`${s.bank}:${s.currency}`, s]),
+  const priorStats30dMap = new Map(
+    priorStats30d.map((s) => [`${s.bank}:${s.currency}`, s]),
   );
 
   let alertsSent = 0;
@@ -114,7 +155,8 @@ export async function runSyncAndEvaluate(
   let alertsSkippedQuiet = 0;
 
   for (const rule of rules) {
-    const quote = quoteMap.get(`${rule.bank}:${rule.currency}`);
+    const key = `${rule.bank}:${rule.currency}`;
+    const quote = quoteMap.get(key);
     if (!quote) continue;
 
     let baselineValue: number | null = null;
@@ -131,7 +173,7 @@ export async function runSyncAndEvaluate(
     let min30dValue: number | null = null;
     let sampleCount30d = 0;
     if (rule.operator === "low_30d") {
-      const s = stats30dMap.get(`${rule.bank}:${rule.currency}`);
+      const s = priorStats30dMap.get(key);
       if (s) {
         if (rule.rateField === "spot_sell") {
           min30dValue = s.minSpotSell;
@@ -149,6 +191,12 @@ export async function runSyncAndEvaluate(
           min30dValue = s.minMiddleRate;
           sampleCount30d = s.middleRateCount;
         }
+      }
+      if (
+        saveStats.insertedKeys.has(key) &&
+        extractRateValue(quote, rule.rateField) !== null
+      ) {
+        sampleCount30d += 1;
       }
     }
 
@@ -251,6 +299,7 @@ export async function runSyncAndEvaluate(
       id: rule.id,
       conditionMet: true,
       triggeredAt: anySent ? attemptAt : undefined,
+      triggeredValue: anySent ? decision.actualValue : undefined,
     });
   }
 
@@ -266,6 +315,7 @@ export async function runSyncAndEvaluate(
     insertedRates: saveStats.inserted,
     skippedUnchanged: saveStats.skippedUnchanged,
     rejectedAnomalies: saveStats.rejectedAnomalies,
+    referenceRatesUpserted,
     evaluatedRules: rules.length,
     alertsSent,
     alertsFailed,

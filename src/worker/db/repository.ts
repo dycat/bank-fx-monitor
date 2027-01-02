@@ -11,11 +11,15 @@ import {
   type NotificationChannelView,
   type NotifyHubChannelConfig,
   type RateField,
+  type ReferenceRateRecord,
+  type ReferenceRateSource,
   type RuleOperator,
   type SmtpChannelConfig,
   type SourceStatus,
+  type SpreadHistoryStats,
   type TriggerMode,
 } from "../../shared/types";
+import { computeSpreadHistoryStats } from "../../shared/analytics";
 import { isAnomalousRateJump } from "../adapters/validation";
 
 interface RateRow {
@@ -59,7 +63,9 @@ interface RuleRow {
   timezone: string;
   channel_ids: string;
   enabled: number;
+  dedup_same_price?: number;
   last_triggered_at: string | null;
+  last_triggered_value?: number | null;
   last_condition_met: number;
   created_at: string;
   updated_at: string;
@@ -139,7 +145,10 @@ function mapRuleRow(row: RuleRow): MonitorRule {
     timezone: row.timezone,
     channelIds,
     enabled: row.enabled === 1,
+    dedupSamePrice: row.dedup_same_price !== 0,
     lastTriggeredAt: row.last_triggered_at,
+    lastTriggeredValue:
+      row.last_triggered_value !== undefined ? row.last_triggered_value : null,
     lastConditionMet: row.last_condition_met === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -353,7 +362,13 @@ export async function get30DayStats(
 export async function saveRatesWithChangeDetection(
   db: D1Database,
   quotes: FxRateQuote[],
-): Promise<{ inserted: number; skippedUnchanged: number; rejectedAnomalies: number; acceptedQuotes: FxRateQuote[] }> {
+): Promise<{
+  inserted: number;
+  skippedUnchanged: number;
+  rejectedAnomalies: number;
+  acceptedQuotes: FxRateQuote[];
+  insertedKeys: Set<string>;
+}> {
   const latestRows = await getLatestRates(db);
   const latestMap = new Map<string, FxRateRecord>();
   for (const row of latestRows) {
@@ -364,6 +379,7 @@ export async function saveRatesWithChangeDetection(
   let skippedUnchanged = 0;
   let rejectedAnomalies = 0;
   const acceptedQuotes: FxRateQuote[] = [];
+  const insertedKeys = new Set<string>();
   const statements: D1PreparedStatement[] = [];
 
   for (const quote of quotes) {
@@ -414,6 +430,7 @@ export async function saveRatesWithChangeDetection(
           quote.fetchedAt,
         ),
     );
+    insertedKeys.add(key);
     inserted += 1;
   }
 
@@ -421,7 +438,13 @@ export async function saveRatesWithChangeDetection(
     await db.batch(statements);
   }
 
-  return { inserted, skippedUnchanged, rejectedAnomalies, acceptedQuotes };
+  return {
+    inserted,
+    skippedUnchanged,
+    rejectedAnomalies,
+    acceptedQuotes,
+    insertedKeys,
+  };
 }
 
 export async function pruneOldRates(
@@ -550,6 +573,7 @@ export interface UpsertRuleInput {
   timezone: string;
   channelIds: string[];
   enabled: boolean;
+  dedupSamePrice: boolean;
 }
 
 export async function createRule(
@@ -563,9 +587,9 @@ export async function createRule(
       `INSERT INTO monitor_rules (
         id, name, bank, currency, rate_field, operator, threshold,
         trigger_mode, cooldown_minutes, quiet_start, quiet_end, timezone,
-        channel_ids, enabled, last_triggered_at, last_condition_met,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
+        channel_ids, enabled, dedup_same_price, last_triggered_at,
+        last_triggered_value, last_condition_met, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)`,
     )
     .bind(
       id,
@@ -582,6 +606,7 @@ export async function createRule(
       input.timezone,
       JSON.stringify(input.channelIds),
       input.enabled ? 1 : 0,
+      input.dedupSamePrice ? 1 : 0,
       now,
       now,
     )
@@ -598,6 +623,19 @@ export async function updateRule(
   const existing = await getRuleById(db, id);
   if (!existing) return null;
   const now = new Date().toISOString();
+  const normalizedCurrency = input.currency.toUpperCase();
+
+  // Reset deduplication memory whenever the rule's target or trigger condition changes
+  const conditionChanged =
+    existing.bank !== input.bank ||
+    existing.currency !== normalizedCurrency ||
+    existing.rateField !== input.rateField ||
+    existing.operator !== input.operator ||
+    existing.threshold !== input.threshold;
+
+  const nextLastTriggeredValue = conditionChanged
+    ? null
+    : (existing.lastTriggeredValue ?? null);
 
   await db
     .prepare(
@@ -605,13 +643,14 @@ export async function updateRule(
         name = ?, bank = ?, currency = ?, rate_field = ?, operator = ?,
         threshold = ?, trigger_mode = ?, cooldown_minutes = ?,
         quiet_start = ?, quiet_end = ?, timezone = ?,
-        channel_ids = ?, enabled = ?, updated_at = ?
+        channel_ids = ?, enabled = ?, dedup_same_price = ?,
+        last_triggered_value = ?, updated_at = ?
       WHERE id = ?`,
     )
     .bind(
       input.name,
       input.bank,
-      input.currency.toUpperCase(),
+      normalizedCurrency,
       input.rateField,
       input.operator,
       input.threshold,
@@ -622,6 +661,8 @@ export async function updateRule(
       input.timezone,
       JSON.stringify(input.channelIds),
       input.enabled ? 1 : 0,
+      input.dedupSamePrice ? 1 : 0,
+      nextLastTriggeredValue,
       now,
       id,
     )
@@ -640,22 +681,47 @@ export async function deleteRule(db: D1Database, id: string): Promise<boolean> {
 
 export async function updateRuleEvaluationState(
   db: D1Database,
-  params: { id: string; conditionMet: boolean; triggeredAt?: string },
+  params: {
+    id: string;
+    conditionMet: boolean;
+    triggeredAt?: string;
+    triggeredValue?: number;
+  },
 ): Promise<void> {
   if (params.triggeredAt) {
-    await db
-      .prepare(
-        `UPDATE monitor_rules
-         SET last_condition_met = ?, last_triggered_at = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        params.conditionMet ? 1 : 0,
-        params.triggeredAt,
-        params.triggeredAt,
-        params.id,
-      )
-      .run();
+    if (
+      params.triggeredValue !== undefined &&
+      Number.isFinite(params.triggeredValue)
+    ) {
+      await db
+        .prepare(
+          `UPDATE monitor_rules
+           SET last_condition_met = ?, last_triggered_at = ?, last_triggered_value = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          params.conditionMet ? 1 : 0,
+          params.triggeredAt,
+          params.triggeredValue,
+          params.triggeredAt,
+          params.id,
+        )
+        .run();
+    } else {
+      await db
+        .prepare(
+          `UPDATE monitor_rules
+           SET last_condition_met = ?, last_triggered_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          params.conditionMet ? 1 : 0,
+          params.triggeredAt,
+          params.triggeredAt,
+          params.id,
+        )
+        .run();
+    }
   } else {
     await db
       .prepare(
@@ -832,3 +898,166 @@ export async function listAlertLogs(
     .all<AlertLogRow>();
   return results.map(mapAlertLogRow);
 }
+
+interface ReferenceRateRow {
+  id: number;
+  source: ReferenceRateSource;
+  currency: string;
+  unit: number;
+  rate: number;
+  rate_date: string;
+  published_at: string;
+  fetched_at: string;
+}
+
+function mapReferenceRateRow(row: ReferenceRateRow): ReferenceRateRecord {
+  return {
+    source: row.source,
+    currency: row.currency,
+    unit: row.unit,
+    rate: row.rate,
+    rateDate: row.rate_date,
+    publishedAt: row.published_at,
+    fetchedAt: row.fetched_at,
+  };
+}
+
+export async function upsertReferenceRates(
+  db: D1Database,
+  refs: ReferenceRateRecord[],
+): Promise<number> {
+  if (refs.length === 0) return 0;
+
+  const statements = refs.map((ref) =>
+    db
+      .prepare(
+        `INSERT INTO fx_reference_rates (
+          source, currency, unit, rate, rate_date, published_at, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source, currency, rate_date) DO UPDATE SET
+          unit = excluded.unit,
+          rate = excluded.rate,
+          published_at = excluded.published_at,
+          fetched_at = excluded.fetched_at`,
+      )
+      .bind(
+        ref.source,
+        ref.currency.toUpperCase(),
+        ref.unit,
+        ref.rate,
+        ref.rateDate,
+        ref.publishedAt,
+        ref.fetchedAt,
+      ),
+  );
+
+  // Batch in chunks of 50 to stay well within D1 statement batch limits
+  const chunkSize = 50;
+  for (let i = 0; i < statements.length; i += chunkSize) {
+    await db.batch(statements.slice(i, i + chunkSize));
+  }
+
+  return refs.length;
+}
+
+export async function getLatestReferenceRates(
+  db: D1Database,
+): Promise<ReferenceRateRecord[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT r.*
+       FROM fx_reference_rates r
+       INNER JOIN (
+         SELECT source, currency, MAX(rate_date) AS max_date
+         FROM fx_reference_rates
+         GROUP BY source, currency
+       ) latest
+         ON r.source = latest.source
+        AND r.currency = latest.currency
+        AND r.rate_date = latest.max_date
+       ORDER BY r.currency ASC, r.source ASC`,
+    )
+    .all<ReferenceRateRow>();
+
+  return results.map(mapReferenceRateRow);
+}
+
+export async function getReferenceRateHistory(
+  db: D1Database,
+  params: {
+    currency: string;
+    sinceDate: string;
+    limit?: number;
+  },
+): Promise<ReferenceRateRecord[]> {
+  const currency = params.currency.toUpperCase();
+  const limit = Math.min(Math.max(params.limit ?? 200, 1), 1000);
+  // Include the latest pre-window parity per source so step-lines stay anchored on weekends/holidays
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM (
+         SELECT * FROM fx_reference_rates
+         WHERE currency = ? AND rate_date >= ?
+         UNION
+         SELECT r.*
+         FROM fx_reference_rates r
+         INNER JOIN (
+           SELECT source, MAX(rate_date) AS max_date
+           FROM fx_reference_rates
+           WHERE currency = ? AND rate_date < ?
+           GROUP BY source
+         ) prev
+           ON r.source = prev.source
+          AND r.currency = ?
+          AND r.rate_date = prev.max_date
+       )
+       ORDER BY rate_date ASC, source ASC
+       LIMIT ?`,
+    )
+    .bind(currency, params.sinceDate, currency, params.sinceDate, currency, limit)
+    .all<ReferenceRateRow>();
+
+  return results.map(mapReferenceRateRow);
+}
+
+interface SpreadSampleRow {
+  bank: BankCode;
+  currency: string;
+  unit: number;
+  spot_buy: number | null;
+  spot_sell: number | null;
+  fetched_at: string;
+}
+
+export async function get30DaySpreadStats(
+  db: D1Database,
+  now: Date = new Date(),
+): Promise<SpreadHistoryStats[]> {
+  const sinceIso = new Date(
+    now.getTime() - 30 * 24 * 60 * 60 * 1000,
+  ).toISOString();
+
+  const { results } = await db
+    .prepare(
+      `SELECT bank, currency, unit, spot_buy, spot_sell, fetched_at
+       FROM fx_rates
+       WHERE fetched_at >= ?
+         AND spot_buy IS NOT NULL
+         AND spot_sell IS NOT NULL
+       ORDER BY fetched_at ASC`,
+    )
+    .bind(sinceIso)
+    .all<SpreadSampleRow>();
+
+  return computeSpreadHistoryStats(
+    results.map((r) => ({
+      bank: r.bank,
+      currency: r.currency,
+      unit: r.unit,
+      spotBuy: r.spot_buy,
+      spotSell: r.spot_sell,
+      fetchedAt: r.fetched_at,
+    })),
+  );
+}
+

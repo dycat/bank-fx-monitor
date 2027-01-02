@@ -15,10 +15,13 @@ import {
   createRule,
   deleteChannelRow,
   deleteRule,
+  get30DaySpreadStats,
   get30DayStats,
   getChannelRowById,
   getLatestRates,
+  getLatestReferenceRates,
   getRateHistory,
+  getReferenceRateHistory,
   getSourceStatuses,
   listAlertLogs,
   listChannels,
@@ -116,6 +119,7 @@ function parseRulePayload(body: Record<string, unknown>): UpsertRuleInput {
     ? body.channelIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
     : [];
   const enabled = body.enabled !== false;
+  const dedupSamePrice = body.dedupSamePrice !== false;
 
   return {
     name,
@@ -131,6 +135,7 @@ function parseRulePayload(body: Record<string, unknown>): UpsertRuleInput {
     timezone,
     channelIds,
     enabled,
+    dedupSamePrice,
   };
 }
 
@@ -349,16 +354,21 @@ app.use("/api/*", async (c, next) => {
 });
 
 app.get("/api/rates/latest", async (c) => {
-  const [rates, sources, stats30d] = await Promise.all([
-    getLatestRates(c.env.DB),
-    getSourceStatuses(c.env.DB),
-    get30DayStats(c.env.DB),
-  ]);
+  const [rates, sources, stats30d, referenceRates, spreadStats30d] =
+    await Promise.all([
+      getLatestRates(c.env.DB),
+      getSourceStatuses(c.env.DB),
+      get30DayStats(c.env.DB),
+      getLatestReferenceRates(c.env.DB),
+      get30DaySpreadStats(c.env.DB),
+    ]);
   return c.json({
     banks: BANKS,
     sources,
     rates,
     stats30d,
+    referenceRates,
+    spreadStats30d,
   });
 });
 
@@ -374,12 +384,20 @@ app.get("/api/rates/history", async (c) => {
     return c.json({ error: "无效币种代码" }, 400);
   }
 
-  const history = await getRateHistory(c.env.DB, {
-    bank,
-    currency,
-    sinceIso: rangeToSinceIso(range),
-  });
-  return c.json({ bank, currency, range, history });
+  const sinceIso = rangeToSinceIso(range);
+  const sinceDate = sinceIso.slice(0, 10);
+  const [history, referenceHistory] = await Promise.all([
+    getRateHistory(c.env.DB, {
+      bank,
+      currency,
+      sinceIso,
+    }),
+    getReferenceRateHistory(c.env.DB, {
+      currency,
+      sinceDate,
+    }),
+  ]);
+  return c.json({ bank, currency, range, history, referenceHistory });
 });
 
 app.post("/api/rates/refresh", async (c) => {

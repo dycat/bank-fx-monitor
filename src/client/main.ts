@@ -856,8 +856,8 @@ function renderRulesPage(): string {
             <div>${escapeHtml(RATE_FIELD_LABELS[rule.rateField])}</div>
             <div class="num">${escapeHtml(OPERATOR_LABELS[rule.operator])} <strong>${rule.threshold}${thresholdSuffix}</strong></div>
           </td>
-          <td data-label="防骚扰策略">
-            <div>${rule.triggerMode === "edge" ? "边缘穿越触发" : `冷却 ${rule.cooldownMinutes} 分钟`}</div>
+          <td data-label="策略">
+            <div>${rule.triggerMode === "edge" ? "边缘穿越" : `冷却 ${rule.cooldownMinutes} 分钟`}${rule.dedupSamePrice !== false ? " · 同价去重" : ""}</div>
             <div class="field-hint">静默：${escapeHtml(quietText)}</div>
           </td>
           <td data-label="推送通道">
@@ -1376,10 +1376,16 @@ function openRuleDialog(
         }
       </fieldset>
 
-      <label class="choice-item">
-        <input type="checkbox" name="enabled" ${existing ? (existing.enabled ? "checked" : "") : "checked"} />
-        <span>启用</span>
-      </label>
+      <div class="choice-row">
+        <label class="choice-item">
+          <input type="checkbox" name="dedupSamePrice" ${existing ? (existing.dedupSamePrice !== false ? "checked" : "") : "checked"} />
+          <span>同价不重推</span>
+        </label>
+        <label class="choice-item">
+          <input type="checkbox" name="enabled" ${existing ? (existing.enabled ? "checked" : "") : "checked"} />
+          <span>启用</span>
+        </label>
+      </div>
 
       <div id="rule-form-error" class="field-error" role="alert"></div>
 
@@ -1467,6 +1473,7 @@ function openRuleDialog(
       timezone: "Asia/Shanghai",
       channelIds,
       enabled: fd.get("enabled") === "on",
+      dedupSamePrice: fd.get("dedupSamePrice") === "on",
     };
 
     saveBtn.disabled = true;
