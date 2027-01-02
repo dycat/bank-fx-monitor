@@ -232,12 +232,6 @@ p {
   letter-spacing: -0.02em;
 }
 
-.brand-sub {
-  margin: 0;
-  font-size: 0.84rem;
-  color: var(--text-secondary);
-}
-
 .topbar-actions {
   display: flex;
   flex-wrap: wrap;
@@ -467,12 +461,6 @@ p {
   font-size: 1rem;
   font-weight: 650;
   letter-spacing: -0.01em;
-}
-
-.section-subtitle {
-  margin: 0.125rem 0 0;
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
 }
 
 .section-body {
@@ -745,34 +733,75 @@ p {
 }
 
 /* ==========================================================================
-   FX Spread Comparison Module
+   FX Spread & Benchmark Workbench
    ========================================================================== */
 
-.spread-list {
+.workbench-toolbar {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
-.spread-row {
-  display: grid;
-  grid-template-columns: minmax(150px, 1.3fr) minmax(130px, 1.2fr) repeat(3, minmax(110px, 1fr));
-  gap: var(--space-3);
+.amount-box {
+  display: inline-flex;
   align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  min-block-size: var(--control-h-sm);
+  padding-inline: 0.55rem;
+  gap: 0.35rem;
+}
+
+.amount-box:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.amount-input {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8125rem;
+  inline-size: 5.5rem;
+  text-align: end;
+  padding: 0;
+  outline: none;
+}
+
+.amount-unit {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.benchmark-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3) var(--space-6);
   padding: var(--space-3) var(--space-5);
   border-block-end: 1px solid var(--border);
-  font-size: 0.875rem;
-}
-
-.spread-row:last-child {
-  border-block-end: 0;
-}
-
-.spread-row-head {
-  font-size: 0.76rem;
-  font-weight: 600;
-  color: var(--text-muted);
   background: var(--bg-subtle);
-  padding-block: var(--space-2);
+}
+
+.benchmark-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: 0.8125rem;
+}
+
+.benchmark-label {
+  color: var(--text-secondary);
+}
+
+.benchmark-val {
+  font-size: 0.92rem;
+  font-weight: 650;
+  color: var(--ink);
 }
 
 .spread-bank {
@@ -786,6 +815,7 @@ p {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
+  min-inline-size: 112px;
 }
 
 .spread-bar-track {
@@ -806,46 +836,13 @@ p {
   background: var(--positive);
 }
 
-.spread-num-col {
-  text-align: end;
-}
-
-.spread-note {
-  padding: var(--space-3) var(--space-5);
-  border-block-start: 1px solid var(--border);
-  background: var(--bg-subtle);
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-}
-
-@media (max-width: 760px) {
-  .spread-row-head {
-    display: none;
-  }
-  .spread-row {
-    grid-template-columns: 1fr 1fr;
-    gap: var(--space-2);
-  }
-  .spread-bank {
-    grid-column: 1 / -1;
-  }
-  .spread-bar-cell {
-    grid-column: 1 / -1;
-  }
-  .spread-num-col {
-    text-align: start;
-  }
-  .spread-num-col::before {
-    content: attr(data-label) " ";
-    color: var(--text-muted);
-    font-family: var(--font-sans);
-    font-size: 0.76rem;
-    display: block;
-  }
+.warn-cell {
+  color: var(--warning);
+  font-weight: 600;
 }
 
 /* ==========================================================================
-   Chart Panel
+   Chart Panel (v2 with Parity Overlay & Interactive Crosshair)
    ========================================================================== */
 
 .chart-controls {
@@ -886,10 +883,35 @@ p {
   min-block-size: 240px;
 }
 
+.chart-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-4);
+  margin-block-end: var(--space-2);
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  min-block-size: 1.4rem;
+}
+
+.chart-readout strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.chart-readout-time {
+  color: var(--text-muted);
+}
+
 .chart-svg {
   display: block;
   inline-size: 100%;
   block-size: auto;
+  touch-action: pan-y;
+}
+
+.chart-hit-area {
+  cursor: crosshair;
 }
 
 .chart-legend {
@@ -918,6 +940,10 @@ p {
 
 .legend-sell {
   background: var(--negative);
+}
+
+.legend-parity {
+  border-block-start: 2px dashed var(--text-secondary);
 }
 
 .legend-low30 {

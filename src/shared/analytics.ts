@@ -1,9 +1,10 @@
-import type {
-  BankCode,
-  FxRateQuote,
-  Rate30DayStats,
-  ReferenceRateRecord,
-  SpreadHistoryStats,
+import {
+  BANKS,
+  type BankCode,
+  type FxRateQuote,
+  type Rate30DayStats,
+  type ReferenceRateRecord,
+  type SpreadHistoryStats,
 } from "./types";
 
 function round2(n: number): number {
@@ -182,12 +183,17 @@ export function compareBankSpreads(
 
 /**
  * Computes a neutral cross-bank composite mid-market rate normalized to CNY per 100 foreign units.
- * Uses the median of valid bank spot mid-prices (average for even count).
+ * Deduplicates derived channels (e.g. cib_global -> cib) by underlying quote provider before
+ * taking the median so no single bank's quote receives double weight.
  */
 export function computeCompositeMarketMid(
-  quotes: Array<Pick<FxRateQuote, "spotBuy" | "spotSell" | "unit">>,
+  quotes: Array<
+    Pick<FxRateQuote, "spotBuy" | "spotSell" | "unit"> & { bank?: BankCode }
+  >,
 ): number | null {
-  const mids: number[] = [];
+  const providerMids = new Map<string, number[]>();
+  let anonIdx = 0;
+
   for (const q of quotes) {
     if (
       q.spotBuy !== null &&
@@ -199,9 +205,24 @@ export function computeCompositeMarketMid(
       q.unit > 0
     ) {
       const midPer100 = ((q.spotBuy + q.spotSell) / 2 / q.unit) * 100;
-      mids.push(midPer100);
+      const providerKey = q.bank
+        ? (BANKS[q.bank]?.derivedFrom ?? q.bank)
+        : `anon_${anonIdx++}`;
+      const bucket = providerMids.get(providerKey);
+      if (bucket) {
+        bucket.push(midPer100);
+      } else {
+        providerMids.set(providerKey, [midPer100]);
+      }
     }
   }
+
+  const mids: number[] = [];
+  for (const bucket of providerMids.values()) {
+    const avg = bucket.reduce((acc, v) => acc + v, 0) / bucket.length;
+    mids.push(avg);
+  }
+
   if (mids.length === 0) return null;
   mids.sort((a, b) => a - b);
   const midIdx = Math.floor(mids.length / 2);
@@ -327,6 +348,7 @@ export function computeSpreadHistoryStats(
       maxSpreadBps: round2(sorted[n - 1]),
       stdSpreadBps: round2(std),
       p15SpreadBps: round2(quantile(sorted, 0.15)),
+      p50SpreadBps: round2(quantile(sorted, 0.5)),
       p85SpreadBps: round2(quantile(sorted, 0.85)),
       weekdayAvgSpreadBps: avgOrNull(grp.weekdayVals),
       weekendAvgSpreadBps: avgOrNull(grp.weekendVals),
@@ -336,6 +358,35 @@ export function computeSpreadHistoryStats(
   }
 
   return out;
+}
+
+function estimateEmpiricalPercentile(
+  value: number,
+  stats: SpreadHistoryStats,
+): number {
+  if (stats.maxSpreadBps <= stats.minSpreadBps) return 50;
+  const p50 = stats.p50SpreadBps ?? stats.avgSpreadBps;
+  const knots: Array<[number, number]> = [
+    [stats.minSpreadBps, 0],
+    [stats.p15SpreadBps, 15],
+    [p50, 50],
+    [stats.p85SpreadBps, 85],
+    [stats.maxSpreadBps, 100],
+  ];
+
+  if (value <= knots[0][0]) return 0;
+  if (value >= knots[knots.length - 1][0]) return 100;
+
+  for (let i = 0; i < knots.length - 1; i++) {
+    const [x0, p0] = knots[i];
+    const [x1, p1] = knots[i + 1];
+    if (value >= x0 && value <= x1) {
+      if (x1 <= x0) return Math.round((p0 + p1) / 2);
+      const t = (value - x0) / (x1 - x0);
+      return Math.round(p0 + t * (p1 - p0));
+    }
+  }
+  return 50;
 }
 
 function classifySpreadRegime(
@@ -359,16 +410,7 @@ function classifySpreadRegime(
       ? round2((currentSpreadBps - stats.avgSpreadBps) / stats.stdSpreadBps)
       : 0;
 
-  let percentileRank: number;
-  if (stats.maxSpreadBps > stats.minSpreadBps) {
-    const raw =
-      ((currentSpreadBps - stats.minSpreadBps) /
-        (stats.maxSpreadBps - stats.minSpreadBps)) *
-      100;
-    percentileRank = Math.round(Math.min(100, Math.max(0, raw)));
-  } else {
-    percentileRank = 50;
-  }
+  const percentileRank = estimateEmpiricalPercentile(currentSpreadBps, stats);
 
   let regime: SpreadRegimeKind = "normal";
   if (

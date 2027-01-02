@@ -117,13 +117,12 @@ describe("FX spread calculation and multi-bank comparison", () => {
 });
 
 describe("v2 middle-rate benchmarking & directional spread execution analysis", () => {
-  it("computes composite real-time market mid across banks (normalized per 100 units)", () => {
-    // BOC mid=666.83, CIB mid=667.01, CIB_GLOBAL mid=667.01 -> median = 667.01
-    // Note: if deduplicated by base source or median across quotes, 667.01 is exact median
+  it("computes composite real-time market mid deduplicated by underlying provider", () => {
+    // BOC mid=666.83, CIB & CIB_GLOBAL share underlying CIB mid=667.01 -> deduplicated average = 666.92
     const mid = computeCompositeMarketMid([BOC_USD, CIB_USD, CIB_GLOBAL_USD]);
-    expect(mid).toBeCloseTo(667.01, 2);
+    expect(mid).toBeCloseTo(666.92, 2);
 
-    // 2 banks -> average of the two mids: (666.83 + 667.01) / 2 = 666.92
+    // 2 base banks -> identical result (666.83 + 667.01) / 2 = 666.92
     const mid2 = computeCompositeMarketMid([BOC_USD, CIB_USD]);
     expect(mid2).toBeCloseTo(666.92, 2);
   });
@@ -185,7 +184,7 @@ describe("v2 middle-rate benchmarking & directional spread execution analysis", 
       parityRef,
     });
 
-    expect(resBuyFx.marketMid).toBeCloseTo(667.01, 2);
+    expect(resBuyFx.marketMid).toBeCloseTo(666.92, 2);
     expect(resBuyFx.parityRef?.rate).toBe(669.88);
     // Best buy_fx (lowest spotSell) is CIB Global (667.645), then BOC (668.23), then CIB (668.28)
     expect(resBuyFx.rows[0].bank).toBe("cib_global");
@@ -197,17 +196,18 @@ describe("v2 middle-rate benchmarking & directional spread execution analysis", 
     expect(resBuyFx.rows[0].deviationVsParityPct).toBeLessThan(0);
     expect(resBuyFx.rows[0].diffVsParityRmb).toBeCloseTo(-223.5, 1);
 
-    // BOC bankMid (666.83) < marketMid (667.01) -> negative quote skew (shaded downward, favors buy_fx)
+    // BOC bankMid (666.83) < marketMid (666.92) -> negative skew; CIB bankMid (667.01) > marketMid -> positive skew
     const bocRow = resBuyFx.rows.find((r) => r.bank === "boc")!;
     expect(bocRow.quoteSkewBps).toBeLessThan(0);
     expect(bocRow.cashBuyPenaltyPct).toBe(0);
 
     // CIB cash buy penalty: (665.74 - 660.14) / 665.74 * 100 ≈ 0.8412%
     const cibRow = resBuyFx.rows.find((r) => r.bank === "cib")!;
+    expect(cibRow.quoteSkewBps).toBeGreaterThan(0);
     expect(cibRow.cashBuyPenaltyPct).toBeCloseTo(0.8412, 3);
 
     // Cross-bank synthetic spread: min(spotSell)=667.645 - max(spotBuy)=666.375 = 1.27
-    expect(resBuyFx.syntheticSpreadBps).toBeCloseTo((1.27 / 667.01) * 10000, 1);
+    expect(resBuyFx.syntheticSpreadBps).toBeCloseTo((1.27 / 666.92) * 10000, 1);
 
     // Now check sell_fx with cash instrument: BOC (665.43) beats CIB Global (663.575) and CIB (660.14)!
     const resCashSell = compareChannelExecutions({
@@ -223,7 +223,7 @@ describe("v2 middle-rate benchmarking & directional spread execution analysis", 
   });
 
   it("computes 30d spread percentile, Z-score, wide/narrow regime, and Beijing weekday vs weekend averages", () => {
-    // 10 weekday samples ~ 20 bps + 2 weekend samples ~ 45 bps
+    // 7 weekday samples ~ 20 bps + 2 weekend outlier samples ~ 45 bps
     const samples = [
       // 2027-01-04 is Monday in Beijing (UTC+8)
       { bank: "boc" as const, currency: "USD", unit: 100, spotBuy: 699.3, spotSell: 700.7, fetchedAt: "2027-01-04T02:00:00Z" }, // 20 bps
@@ -246,7 +246,20 @@ describe("v2 middle-rate benchmarking & directional spread execution analysis", 
     expect(st.weekendSamples).toBe(2);
     expect(st.weekdayAvgSpreadBps!).toBeCloseTo(20, 0);
     expect(st.weekendAvgSpreadBps!).toBeGreaterThan(40);
+    expect(st.p50SpreadBps!).toBeCloseTo(20, 0);
     expect(st.p85SpreadBps).toBeGreaterThan(35);
+
+    // Normal weekday quote (~20 bps) stays near P50 despite weekend outlier spike at 45.7 bps
+    const weekdayCheck = compareChannelExecutions({
+      quotes: [{ ...BOC_USD, spotBuy: 699.3, spotSell: 700.7 }],
+      direction: "buy_fx",
+      instrument: "spot",
+      foreignAmount: 10_000,
+      spreadStatsMap: new Map([["boc:USD", st]]),
+    });
+    expect(weekdayCheck.rows[0].spreadRegime.regime).toBe("normal");
+    expect(weekdayCheck.rows[0].spreadRegime.percentileRank!).toBeGreaterThanOrEqual(45);
+    expect(weekdayCheck.rows[0].spreadRegime.percentileRank!).toBeLessThanOrEqual(55);
 
     const wideCheck = compareChannelExecutions({
       quotes: [{ ...BOC_USD, spotBuy: 698.3, spotSell: 701.7 }], // ~48.57 bps

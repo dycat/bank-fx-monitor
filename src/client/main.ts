@@ -1,7 +1,10 @@
 import {
   calculateSpreadMetrics,
-  compareBankSpreads,
+  compareChannelExecutions,
   compute30DayLowStatus,
+  selectParityReference,
+  type ExecutionDirection,
+  type ExecutionInstrument,
 } from "../shared/analytics";
 import {
   BANKS,
@@ -19,16 +22,19 @@ import {
   type NotifyHubChannelConfig,
   type Rate30DayStats,
   type RateField,
+  type ReferenceRateRecord,
   type RuleOperator,
   type SmtpChannelConfig,
   type SourceStatus,
+  type SpreadHistoryStats,
   type TriggerMode,
 } from "../shared/types";
 import { api, ApiError, type AuthMeResponse } from "./api";
-import { renderHistorySvg } from "./chart";
+import { renderHistoryChart, type ChartMode } from "./chart";
 
 type PageKey = "dashboard" | "rules" | "channels" | "logs";
 type CompareMode = "rates" | "spread";
+type BenchmarkMode = "parity" | "market_mid";
 
 interface AppState {
   auth: AuthMeResponse | null;
@@ -38,13 +44,22 @@ interface AppState {
   unitDivisor: 1 | 100;
   selectedCurrency: string;
   compareMode: CompareMode;
+  execDirection: ExecutionDirection;
+  execInstrument: ExecutionInstrument;
+  execBenchmark: BenchmarkMode;
+  execAmount: number;
+  execAmountText: string;
   searchQuery: string;
   chartBank: BankCode;
   chartRange: "24h" | "7d" | "30d" | "90d";
+  chartMode: ChartMode;
   sources: SourceStatus[];
   rates: FxRateRecord[];
   stats30d: Rate30DayStats[];
+  referenceRates: ReferenceRateRecord[];
+  spreadStats30d: SpreadHistoryStats[];
   history: FxRateRecord[];
+  referenceHistory: ReferenceRateRecord[];
   rules: MonitorRule[];
   channels: NotificationChannelView[];
   logs: AlertLogEntry[];
@@ -59,18 +74,29 @@ const state: AppState = {
   unitDivisor: 1,
   selectedCurrency: "USD",
   compareMode: "rates",
+  execDirection: "buy_fx",
+  execInstrument: "spot",
+  execBenchmark: "parity",
+  execAmount: 10_000,
+  execAmountText: "10000",
   searchQuery: "",
   chartBank: "cib_global",
   chartRange: "30d",
+  chartMode: "rates",
   sources: [],
   rates: [],
   stats30d: [],
+  referenceRates: [],
+  spreadStats30d: [],
   history: [],
+  referenceHistory: [],
   rules: [],
   channels: [],
   logs: [],
   testingChannelId: null,
 };
+
+let activeChartBinder: ((container: HTMLElement) => void) | null = null;
 
 function escapeHtml(text: unknown): string {
   return String(text ?? "")
@@ -113,6 +139,14 @@ function formatRateFixed(
 ): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
   return (val / divisor).toFixed(decimals);
+}
+
+function formatRmb(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  return `¥${val.toLocaleString("zh-CN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 function formatIsoLocal(iso: string | null | undefined): string {
@@ -158,6 +192,8 @@ async function loadAllData(): Promise<void> {
   state.sources = latestRes.sources;
   state.rates = latestRes.rates;
   state.stats30d = latestRes.stats30d ?? [];
+  state.referenceRates = latestRes.referenceRates ?? [];
+  state.spreadStats30d = latestRes.spreadStats30d ?? [];
   state.rules = rulesRes.rules;
   state.channels = channelsRes.channels;
   state.logs = logsRes.logs;
@@ -173,8 +209,10 @@ async function loadHistory(): Promise<void> {
       state.chartRange,
     );
     state.history = res.history;
+    state.referenceHistory = res.referenceHistory ?? [];
   } catch {
     state.history = [];
+    state.referenceHistory = [];
   }
 }
 
@@ -213,6 +251,31 @@ function findStats30d(
   currency: string,
 ): Rate30DayStats | undefined {
   return state.stats30d.find((s) => s.bank === bank && s.currency === currency);
+}
+
+function findSpreadStats30d(
+  bank: BankCode,
+  currency: string,
+): SpreadHistoryStats | undefined {
+  return state.spreadStats30d.find(
+    (s) => s.bank === bank && s.currency === currency,
+  );
+}
+
+/**
+ * Picks the lowest active spotSell quote for a currency across all monitored banks,
+ * unifying the 30-day low baseline between the top opportunity strip and comparison table.
+ */
+function findBestSpotSellQuote(currency: string): FxRateRecord | undefined {
+  let best: FxRateRecord | undefined;
+  for (const bankMeta of BANK_LIST) {
+    const q = findQuote(bankMeta.code, currency);
+    if (!q || q.spotSell === null || q.spotSell <= 0) continue;
+    if (!best || q.spotSell < best.spotSell!) {
+      best = q;
+    }
+  }
+  return best;
 }
 
 function renderAuthScreen(): string {
@@ -424,7 +487,7 @@ function renderCompareTableRows(): string {
           return `<span class="num ${isBest ? "best-cell" : ""}">${m.spreadPct.toFixed(2)}%</span> <span class="field-hint num">(${m.spreadBps.toFixed(0)}bp)</span>`;
         };
 
-        const bestQuote = cibG ?? cib ?? boc!;
+        const bestQuote = findBestSpotSellQuote(code) ?? list[0];
         const low30 = compute30DayLowStatus(
           bestQuote.spotSell,
           findStats30d(bestQuote.bank, code),
@@ -433,7 +496,21 @@ function renderCompareTableRows(): string {
           ? low30.isAt30dLow
             ? `<span class="tag tag-positive">↓ 30日低点</span>`
             : `<span class="num">+${low30.pctAboveLow!.toFixed(2)}%</span>`
-          : `<span class="field-hint">样本累积中</span>`;
+          : `<span class="field-hint">累积中</span>`;
+
+        const parityRef = selectParityReference(code, state.referenceRates);
+        let parityDevCell = `<span class="field-hint">—</span>`;
+        if (
+          parityRef &&
+          parityRef.rate > 0 &&
+          bestQuote.spotSell !== null &&
+          bestQuote.unit > 0
+        ) {
+          const sellPer100 = (bestQuote.spotSell / bestQuote.unit) * 100;
+          const parityPer100 = (parityRef.rate / parityRef.unit) * 100;
+          const devPct = ((sellPer100 - parityPer100) / parityPer100) * 100;
+          parityDevCell = `<span class="num ${devPct <= 0 ? "best-cell" : ""}">${devPct >= 0 ? "+" : ""}${devPct.toFixed(2)}%</span>`;
+        }
 
         const oneWayMin = [spBoc, spCib, spGlobal]
           .map((s) => s?.oneWayCostPer10k)
@@ -448,11 +525,12 @@ function renderCompareTableRows(): string {
                 <span class="table-link-name">${escapeHtml(getCurrencyName(code))}</span>
               </button>
             </th>
-            <td class="col-num" data-label="中行点差率">${fmtSpread(spBoc)}</td>
-            <td class="col-num" data-label="兴业点差率">${fmtSpread(spCib)}</td>
-            <td class="col-num" data-label="兴业寰宇点差率">${fmtSpread(spGlobal)}</td>
-            <td class="col-num" data-label="最低单边成本 / 万外币">${lowestCost !== null ? `<span class="num">¥${lowestCost.toFixed(2)}</span>` : "—"}</td>
-            <td class="col-num" data-label="距30日购汇低点">${lowCell}</td>
+            <td class="col-num" data-label="中行点差">${fmtSpread(spBoc)}</td>
+            <td class="col-num" data-label="兴业点差">${fmtSpread(spCib)}</td>
+            <td class="col-num" data-label="兴业寰宇点差">${fmtSpread(spGlobal)}</td>
+            <td class="col-num" data-label="最优购汇 vs 中间价">${parityDevCell}</td>
+            <td class="col-num" data-label="单边 / 万外币">${lowestCost !== null ? `<span class="num">¥${lowestCost.toFixed(2)}</span>` : "—"}</td>
+            <td class="col-num" data-label="距30日低点">${lowCell}</td>
           </tr>
         `;
       })
@@ -506,6 +584,226 @@ function renderCompareTableRows(): string {
     })
     .filter(Boolean)
     .join("");
+}
+
+function renderSpreadWorkbenchBody(selCode: string, dec: number): string {
+  const quotes = BANK_LIST.map((b) => findQuote(b.code, selCode)).filter(
+    (q): q is FxRateRecord => Boolean(q),
+  );
+  if (quotes.length === 0) {
+    return `<div class="empty-state">暂无该币种牌价数据</div>`;
+  }
+
+  const parityRef = selectParityReference(selCode, state.referenceRates);
+  const spreadStatsMap = new Map(
+    state.spreadStats30d.map((s) => [`${s.bank}:${s.currency}`, s]),
+  );
+
+  const cmp = compareChannelExecutions({
+    quotes,
+    direction: state.execDirection,
+    instrument: state.execInstrument,
+    foreignAmount: state.execAmount,
+    parityRef,
+    spreadStatsMap,
+  });
+
+  if (cmp.rows.length === 0) {
+    return `<div class="empty-state">当前口径暂无可用牌价</div>`;
+  }
+
+  const isBuyFx = state.execDirection === "buy_fx";
+  const isCashSell =
+    state.execDirection === "sell_fx" && state.execInstrument === "cash";
+  const useParity = state.execBenchmark === "parity";
+
+  const parityLabel =
+    parityRef?.source === "cfets_parity" ? "央行中间价" : "中行折算价";
+  const parityValStr = parityRef
+    ? formatRateFixed(
+        (parityRef.rate / parityRef.unit) * 100,
+        state.unitDivisor,
+        dec,
+      )
+    : "—";
+  const marketMidStr = formatRateFixed(cmp.marketMid, state.unitDivisor, dec);
+
+  let midVsParityText = "";
+  if (parityRef && parityRef.rate > 0 && cmp.marketMid !== null) {
+    const parityPer100 = (parityRef.rate / parityRef.unit) * 100;
+    const driftPct = ((cmp.marketMid - parityPer100) / parityPer100) * 100;
+    midVsParityText = `${driftPct >= 0 ? "+" : ""}${driftPct.toFixed(2)}%`;
+  }
+
+  const benchmarkStripHtml = `
+    <div class="benchmark-strip" aria-label="基准汇率汇总">
+      <div class="benchmark-item">
+        <span class="benchmark-label">${parityLabel}${parityRef ? ` <span class="num">${escapeHtml(parityRef.rateDate)}</span>` : ""}</span>
+        <strong class="benchmark-val num">${parityValStr}</strong>
+      </div>
+      <div class="benchmark-item">
+        <span class="benchmark-label">市场中值</span>
+        <strong class="benchmark-val num">${marketMidStr}</strong>
+        ${midVsParityText ? `<span class="field-hint num">较中间价 ${midVsParityText}</span>` : ""}
+      </div>
+      <div class="benchmark-item">
+        <span class="benchmark-label">跨行最优合成点差</span>
+        <strong class="benchmark-val num">${cmp.syntheticSpreadBps !== null ? `${cmp.syntheticSpreadBps.toFixed(0)} bp` : "—"}</strong>
+      </div>
+    </div>
+  `;
+
+  const rateColTitle = isBuyFx ? "购汇牌价" : "结汇牌价";
+  const benchColTitle = useParity ? `相对${parityLabel}` : "相对市场中值";
+  const diagColTitle = isCashSell ? "现钞损耗" : "报价偏斜";
+  const totalColTitle = isBuyFx ? "实付人民币" : "实得人民币";
+  const saveColTitle = isBuyFx ? "较最差省" : "较最差多得";
+
+  const rowsHtml = cmp.rows
+    .map((row) => {
+      const rateDisplay = formatRateFixed(
+        row.offeredRatePer100,
+        state.unitDivisor,
+        dec,
+      );
+
+      // Spread column with compact relative bar
+      const spreadCell =
+        row.spreadPct !== null && row.spreadBps !== null
+          ? `
+            <div class="spread-bar-cell">
+              <div class="num">
+                <strong>${row.spreadPct.toFixed(2)}%</strong>
+                <span class="field-hint"> · ${row.spreadBps.toFixed(0)}bp</span>
+              </div>
+              <div class="spread-bar-track" aria-hidden="true">
+                <div class="spread-bar-fill ${row.isLowestSpread ? "spread-bar-fill-best" : ""}" style="inline-size:${row.relativeSpreadWidthPct}%"></div>
+              </div>
+            </div>
+          `
+          : `<span class="field-hint">—</span>`;
+
+      // Benchmark delta column (Parity vs Market Mid)
+      let benchCell = `<span class="field-hint">—</span>`;
+      if (useParity) {
+        if (
+          row.deviationVsParityPct !== null &&
+          row.deviationVsParityBps !== null &&
+          row.diffVsParityRmb !== null
+        ) {
+          const favorable = isBuyFx
+            ? row.deviationVsParityPct <= 0
+            : row.deviationVsParityPct >= 0;
+          const pctSign = row.deviationVsParityPct >= 0 ? "+" : "";
+          const rmbSign = row.diffVsParityRmb >= 0 ? "+" : "-";
+          benchCell = `
+            <div class="num ${favorable ? "best-cell" : ""}">${pctSign}${row.deviationVsParityPct.toFixed(2)}%</div>
+            <div class="field-hint num">${rmbSign}${formatRmb(Math.abs(row.diffVsParityRmb))}</div>
+          `;
+        }
+      } else if (
+        row.markupVsMarketMidBps !== null &&
+        row.costVsMarketMidRmb !== null
+      ) {
+        const bpsSign = row.markupVsMarketMidBps >= 0 ? "+" : "";
+        const favorable = row.markupVsMarketMidBps <= 0;
+        benchCell = `
+          <div class="num ${favorable ? "best-cell" : ""}">${bpsSign}${row.markupVsMarketMidBps.toFixed(0)} bp</div>
+          <div class="field-hint num">${row.costVsMarketMidRmb >= 0 ? "" : "-"}${formatRmb(Math.abs(row.costVsMarketMidRmb))}</div>
+        `;
+      }
+
+      // Diagnostic column: Cash penalty (sell_fx + cash) or Quote skew
+      let diagCell = `<span class="field-hint">—</span>`;
+      if (isCashSell) {
+        if (row.cashBuyPenaltyPct !== null) {
+          const warn = row.cashBuyPenaltyPct >= 1;
+          diagCell =
+            row.cashBuyPenaltyPct === 0
+              ? `<span class="num best-cell">0.00%</span>`
+              : `<span class="num ${warn ? "warn-cell" : ""}">-${row.cashBuyPenaltyPct.toFixed(2)}%</span>`;
+        }
+      } else if (row.quoteSkewBps !== null) {
+        const sign = row.quoteSkewBps >= 0 ? "+" : "";
+        diagCell = `<span class="num">${sign}${row.quoteSkewBps.toFixed(1)} bp</span>`;
+      }
+
+      // 30-day spread regime column
+      let regimeCell = `<span class="field-hint">—</span>`;
+      if (
+        row.spreadRegime.regime !== "insufficient" &&
+        row.spreadRegime.percentileRank !== null
+      ) {
+        const badge =
+          row.spreadRegime.regime === "wide"
+            ? ` <span class="tag tag-warning">走阔</span>`
+            : row.spreadRegime.regime === "narrow"
+              ? ` <span class="tag tag-positive">收窄</span>`
+              : "";
+        let sessionHint = "";
+        if (
+          row.spreadRegime.weekdayAvgSpreadBps !== null &&
+          row.spreadRegime.weekendAvgSpreadBps !== null &&
+          Math.abs(
+            row.spreadRegime.weekendAvgSpreadBps -
+              row.spreadRegime.weekdayAvgSpreadBps,
+          ) >= 2
+        ) {
+          sessionHint = `<div class="field-hint num">平日 ${row.spreadRegime.weekdayAvgSpreadBps.toFixed(0)} / 周末 ${row.spreadRegime.weekendAvgSpreadBps.toFixed(0)}bp</div>`;
+        }
+        regimeCell = `
+          <div><span class="num">P${row.spreadRegime.percentileRank}</span>${badge}</div>
+          ${sessionHint}
+        `;
+      }
+
+      const savingsText =
+        row.savingsVsWorstRmb > 0
+          ? `+${formatRmb(row.savingsVsWorstRmb)}`
+          : "基准";
+
+      return `
+        <tr>
+          <th scope="row">
+            <div class="spread-bank">
+              <span>${escapeHtml(BANKS[row.bank].name)}</span>
+              ${row.isBestExecution ? `<span class="tag tag-positive">最优</span>` : ""}
+              ${!row.isBestExecution && row.isLowestSpread ? `<span class="tag">点差最低</span>` : ""}
+            </div>
+          </th>
+          <td class="col-num num ${row.isBestExecution ? "best-cell" : ""}" data-label="${rateColTitle}">${rateDisplay}</td>
+          <td data-label="买卖点差">${spreadCell}</td>
+          <td class="col-num" data-label="${benchColTitle}">${benchCell}</td>
+          <td class="col-num" data-label="${diagColTitle}">${diagCell}</td>
+          <td class="col-num num ${row.isBestExecution ? "best-cell" : ""}" data-label="${totalColTitle}">${formatRmb(row.rmbAmount)}</td>
+          <td class="col-num num ${row.isBestExecution && row.savingsVsWorstRmb > 0 ? "best-cell" : ""}" data-label="${saveColTitle}">${savingsText}</td>
+          <td class="col-num" data-label="30日点差分位">${regimeCell}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    ${benchmarkStripHtml}
+    <div tabindex="0" role="region" aria-labelledby="workbench-table-caption" class="table-wrapper">
+      <table class="data-table workbench-table">
+        <caption id="workbench-table-caption">${escapeHtml(selCode)} 渠道点差与基准比较表</caption>
+        <thead>
+          <tr>
+            <th scope="col">渠道</th>
+            <th scope="col" class="col-num">${rateColTitle}</th>
+            <th scope="col">买卖点差</th>
+            <th scope="col" class="col-num">${benchColTitle}</th>
+            <th scope="col" class="col-num">${diagColTitle}</th>
+            <th scope="col" class="col-num">${totalColTitle}</th>
+            <th scope="col" class="col-num">${saveColTitle}</th>
+            <th scope="col" class="col-num">30日点差分位</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
 }
 
 function renderDashboard(): string {
@@ -601,80 +899,65 @@ function renderDashboard(): string {
     })
     .join("");
 
-  // FX Spread Comparison rows for selected currency
-  const spreadComparisons = compareBankSpreads(
-    selectedQuotes
-      .map((x) => x.quote)
-      .filter((q): q is FxRateRecord => Boolean(q)),
-  );
-
-  const spreadSectionHtml =
-    spreadComparisons.length > 0
-      ? `
-        <section class="section" aria-labelledby="spread-title">
-          <div class="section-header">
-            <h2 id="spread-title">${escapeHtml(selName)} (${escapeHtml(selCode)}) 点差比较</h2>
-          </div>
-          <div class="spread-list">
-            <div class="spread-row spread-row-head" aria-hidden="true">
-              <span>渠道</span>
-              <span>点差（${unitLabel}）</span>
-              <span class="spread-num-col">单边 / 万外币</span>
-              <span class="spread-num-col">往返 / 万外币</span>
-              <span class="spread-num-col">较最宽省</span>
+  // Interactive Spread & Benchmark Workbench
+  const hasSelectedQuotes = selectedQuotes.some((x) => Boolean(x.quote));
+  const spreadSectionHtml = hasSelectedQuotes
+    ? `
+      <section class="section" aria-labelledby="spread-title">
+        <div class="section-header">
+          <h2 id="spread-title">${escapeHtml(selName)} (${escapeHtml(selCode)}) 点差与基准</h2>
+          <div class="workbench-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="点差比较筛选">
+            <div class="segmented" role="group" aria-label="交易方向">
+              <button type="button" data-exec-dir="buy_fx" aria-pressed="${state.execDirection === "buy_fx"}">购汇</button>
+              <button type="button" data-exec-dir="sell_fx" aria-pressed="${state.execDirection === "sell_fx"}">结汇</button>
             </div>
-            ${spreadComparisons
-              .map((item) => {
-                const spreadVal = formatRateFixed(
-                  item.metrics.bidAskSpread,
-                  state.unitDivisor,
-                  dec,
-                );
-                const savingsText =
-                  item.oneWaySavingsVsWorstPer10k > 0
-                    ? `¥${item.oneWaySavingsVsWorstPer10k.toFixed(2)}`
-                    : "基准";
-                return `
-                  <div class="spread-row">
-                    <div class="spread-bank">
-                      <span>${escapeHtml(BANKS[item.bank].name)}</span>
-                      ${item.isLowestSpread ? `<span class="tag tag-positive">最低</span>` : ""}
-                    </div>
-                    <div class="spread-bar-cell">
-                      <div class="num">
-                        <strong>${spreadVal}</strong>
-                        <span class="field-hint"> · ${item.metrics.spreadPct.toFixed(2)}%</span>
-                      </div>
-                      <div class="spread-bar-track" aria-hidden="true">
-                        <div class="spread-bar-fill ${item.isLowestSpread ? "spread-bar-fill-best" : ""}" style="inline-size:${item.relativeWidthPct}%"></div>
-                      </div>
-                    </div>
-                    <div class="spread-num-col num" data-label="单边 / 万外币">¥${item.metrics.oneWayCostPer10k.toFixed(2)}</div>
-                    <div class="spread-num-col num" data-label="往返 / 万外币">¥${item.metrics.roundTripCostPer10k.toFixed(2)}</div>
-                    <div class="spread-num-col num ${item.isLowestSpread && item.oneWaySavingsVsWorstPer10k > 0 ? "best-cell" : ""}" data-label="较最宽省">${savingsText}</div>
-                  </div>
-                `;
-              })
-              .join("")}
+            <div class="segmented" role="group" aria-label="钞汇口径">
+              <button type="button" data-exec-inst="spot" aria-pressed="${state.execInstrument === "spot"}">现汇</button>
+              <button type="button" data-exec-inst="cash" aria-pressed="${state.execInstrument === "cash"}">现钞</button>
+            </div>
+            <div class="segmented" role="group" aria-label="对比基准">
+              <button type="button" data-exec-bench="parity" aria-pressed="${state.execBenchmark === "parity"}">央行中间价</button>
+              <button type="button" data-exec-bench="market_mid" aria-pressed="${state.execBenchmark === "market_mid"}">市场中值</button>
+            </div>
+            <label class="amount-box">
+              <span class="visually-hidden">换汇金额</span>
+              <input
+                id="exec-amount"
+                class="amount-input num"
+                type="text"
+                inputmode="decimal"
+                value="${escapeHtml(state.execAmountText)}"
+                aria-label="换汇金额（${escapeHtml(selCode)}）"
+              />
+              <span class="amount-unit num">${escapeHtml(selCode)}</span>
+            </label>
           </div>
-        </section>
-      `
-      : "";
+        </div>
+        <div id="spread-workbench-body">${renderSpreadWorkbenchBody(selCode, dec)}</div>
+      </section>
+    `
+    : "";
 
-  // Chart summary + SVG
+  // Chart v2 summary + SVG
   const chartStats = findStats30d(state.chartBank, selCode);
+  const chartSpreadStats = findSpreadStats30d(state.chartBank, selCode);
   const chartQuote = findQuote(state.chartBank, selCode);
   const chartSpread = chartQuote ? calculateSpreadMetrics(chartQuote) : null;
+  const chartParityRef = selectParityReference(selCode, state.referenceRates);
   const matchingRulesForChart = state.rules.filter(
     (r) => r.bank === state.chartBank && r.currency === selCode,
   );
-  const chartSvg = renderHistorySvg({
+  const renderedChart = renderHistoryChart({
     history: state.history,
+    referenceHistory: state.referenceHistory,
     rules: matchingRulesForChart,
     min30dSell: chartStats?.minSpotSell ?? null,
+    spreadStats: chartSpreadStats ?? null,
+    mode: state.chartMode,
     unitDivisor: state.unitDivisor,
     decimals: dec,
   });
+  activeChartBinder = renderedChart.bind;
 
   const compareRows = renderCompareTableRows();
 
@@ -713,7 +996,12 @@ function renderDashboard(): string {
     <section class="section" aria-labelledby="chart-title">
       <div class="section-header">
         <h2 id="chart-title">${escapeHtml(BANKS[state.chartBank].name)} · ${escapeHtml(selCode)}</h2>
-        <div class="chart-controls">
+        <div class="chart-controls" role="toolbar" focusgroup="toolbar wrap" aria-label="走势图控制">
+          <div class="segmented" role="group" aria-label="走势图指标">
+            <button type="button" data-chart-mode="rates" aria-pressed="${state.chartMode === "rates"}">牌价</button>
+            <button type="button" data-chart-mode="spread" aria-pressed="${state.chartMode === "spread"}">点差 bp</button>
+            <button type="button" data-chart-mode="parity_dev" aria-pressed="${state.chartMode === "parity_dev"}">中间价偏离</button>
+          </div>
           <div class="segmented" role="group" aria-label="走势图银行切换">
             ${BANK_LIST.map(
               (b) => `
@@ -744,6 +1032,10 @@ function renderDashboard(): string {
             <span class="chart-stat-val num">${formatRateFixed(chartQuote?.spotSell, state.unitDivisor, dec)}</span>
           </div>
           <div class="chart-stat">
+            <span class="chart-stat-label">${chartParityRef?.source === "cfets_parity" ? "央行中间价" : "中行折算价"}</span>
+            <span class="chart-stat-val num">${chartParityRef ? formatRateFixed((chartParityRef.rate / chartParityRef.unit) * 100, state.unitDivisor, dec) : "—"}</span>
+          </div>
+          <div class="chart-stat">
             <span class="chart-stat-label">30日最低</span>
             <span class="chart-stat-val num best-cell">${formatRateFixed(chartStats?.minSpotSell, state.unitDivisor, dec)}</span>
           </div>
@@ -756,7 +1048,7 @@ function renderDashboard(): string {
             <span class="chart-stat-val num">${chartSpread ? `${formatRateFixed(chartSpread.bidAskSpread, state.unitDivisor, dec)} (${chartSpread.spreadPct.toFixed(2)}%)` : "—"}</span>
           </div>
         </div>
-        <div class="chart-container">${chartSvg}</div>
+        <div class="chart-container" id="chart-container">${renderedChart.html}</div>
       </div>
     </section>
 
@@ -766,7 +1058,7 @@ function renderDashboard(): string {
         <div class="table-toolbar">
           <div class="segmented" role="group" aria-label="比价表视图切换">
             <button type="button" data-compare-mode="rates" aria-pressed="${state.compareMode === "rates"}">牌价对比</button>
-            <button type="button" data-compare-mode="spread" aria-pressed="${state.compareMode === "spread"}">点差 & 30日低点</button>
+            <button type="button" data-compare-mode="spread" aria-pressed="${state.compareMode === "spread"}">点差 & 中间价</button>
           </div>
           <search>
             <label for="currency-filter" class="visually-hidden">筛选币种</label>
@@ -794,11 +1086,12 @@ function renderDashboard(): string {
                 state.compareMode === "spread"
                   ? `<tr>
                       <th scope="col">币种</th>
-                      <th scope="col" class="col-num">中行点差率</th>
-                      <th scope="col" class="col-num">兴业点差率</th>
-                      <th scope="col" class="col-num">兴业寰宇点差率</th>
-                      <th scope="col" class="col-num">最低单边成本 / 万外币</th>
-                      <th scope="col" class="col-num">距30日购汇低点</th>
+                      <th scope="col" class="col-num">中行点差</th>
+                      <th scope="col" class="col-num">兴业点差</th>
+                      <th scope="col" class="col-num">兴业寰宇点差</th>
+                      <th scope="col" class="col-num">最优购汇 vs 中间价</th>
+                      <th scope="col" class="col-num">单边 / 万外币</th>
+                      <th scope="col" class="col-num">距30日低点</th>
                     </tr>`
                   : `<tr>
                       <th scope="col">币种</th>
@@ -813,12 +1106,12 @@ function renderDashboard(): string {
             </thead>
             <tbody id="compare-tbody">${
               compareRows ||
-              `<tr><td colspan="${state.compareMode === "spread" ? 6 : 7}" class="empty-state">未找到匹配币种</td></tr>`
+              `<tr><td colspan="7" class="empty-state">未找到匹配币种</td></tr>`
             }</tbody>
           </table>
         </div>
       `
-          : `<div class="empty-state">尚未采集到牌价数据，请点击右上角「立即抓取」。</div>`
+          : `<div class="empty-state">暂无牌价数据</div>`
       }
     </section>
   `;
@@ -2021,6 +2314,47 @@ function openChannelDialog(existing?: NotificationChannelView): void {
   attachLightDismissFallback(dialog);
   renderDialogContent(false);
   dialog.showModal();
+  dialog.querySelector<HTMLInputElement>("#ch-name")?.focus();
+}
+
+function bindToolbarKeyboardFallback(): void {
+  if ("focusGroup" in HTMLElement.prototype) return;
+  document
+    .querySelectorAll<HTMLElement>('[role="toolbar"][focusgroup]')
+    .forEach((bar) => {
+      const items = Array.from(
+        bar.querySelectorAll<HTMLElement>("button, input"),
+      );
+      if (items.length === 0) return;
+      items.forEach((el, idx) => {
+        el.tabIndex = idx === 0 ? 0 : -1;
+      });
+      bar.addEventListener("focusin", ({ target }) => {
+        if (target instanceof HTMLElement && items.includes(target)) {
+          items.forEach((el) => {
+            el.tabIndex = el === target ? 0 : -1;
+          });
+        }
+      });
+      bar.addEventListener("keydown", (ev) => {
+        const active = document.activeElement;
+        if (!(active instanceof HTMLElement)) return;
+        // Let cursor navigation work naturally inside text inputs
+        if (active.tagName === "INPUT") return;
+        const idx = items.indexOf(active);
+        if (idx < 0) return;
+        let nextIdx = -1;
+        if (ev.key === "ArrowRight") nextIdx = (idx + 1) % items.length;
+        else if (ev.key === "ArrowLeft")
+          nextIdx = (idx - 1 + items.length) % items.length;
+        else if (ev.key === "Home") nextIdx = 0;
+        else if (ev.key === "End") nextIdx = items.length - 1;
+        if (nextIdx >= 0) {
+          ev.preventDefault();
+          items[nextIdx].focus();
+        }
+      });
+    });
 }
 
 function bindCurrencySelectButtons(scope: ParentNode): void {
@@ -2036,6 +2370,12 @@ function bindCurrencySelectButtons(scope: ParentNode): void {
 }
 
 function bindAppEvents(): void {
+  const chartContainer = document.getElementById("chart-container");
+  if (chartContainer && activeChartBinder) {
+    activeChartBinder(chartContainer);
+  }
+  bindToolbarKeyboardFallback();
+
   document.querySelectorAll<HTMLButtonElement>("[data-nav]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.page = btn.dataset.nav as PageKey;
@@ -2094,6 +2434,55 @@ function bindAppEvents(): void {
   });
 
   document
+    .querySelectorAll<HTMLButtonElement>("[data-exec-dir]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.execDirection = btn.dataset.execDir as ExecutionDirection;
+        renderApp();
+      });
+    });
+
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-exec-inst]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.execInstrument = btn.dataset.execInst as ExecutionInstrument;
+        renderApp();
+      });
+    });
+
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-exec-bench]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.execBenchmark = btn.dataset.execBench as BenchmarkMode;
+        renderApp();
+      });
+    });
+
+  const amountInput = document.getElementById(
+    "exec-amount",
+  ) as HTMLInputElement | null;
+  amountInput?.addEventListener("input", () => {
+    state.execAmountText = amountInput.value;
+    const parsed = Number(amountInput.value.replace(/,/g, "").trim());
+    if (Number.isFinite(parsed) && parsed > 0) {
+      state.execAmount = Math.min(parsed, 100_000_000);
+      const container = document.getElementById("spread-workbench-body");
+      if (container) {
+        const dec = getDecimalsForCurrency(
+          state.selectedCurrency,
+          state.unitDivisor,
+        );
+        container.innerHTML = renderSpreadWorkbenchBody(
+          state.selectedCurrency,
+          dec,
+        );
+      }
+    }
+  });
+
+  document
     .querySelectorAll<HTMLButtonElement>("[data-compare-mode]")
     .forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2103,6 +2492,15 @@ function bindAppEvents(): void {
     });
 
   bindCurrencySelectButtons(document);
+
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-chart-mode]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.chartMode = btn.dataset.chartMode as ChartMode;
+        renderApp();
+      });
+    });
 
   document
     .querySelectorAll<HTMLButtonElement>("[data-chart-bank]")
@@ -2134,7 +2532,7 @@ function bindAppEvents(): void {
     if (tbody) {
       tbody.innerHTML =
         renderCompareTableRows() ||
-        `<tr><td colspan="${state.compareMode === "spread" ? 6 : 7}" class="empty-state">未找到匹配币种</td></tr>`;
+        `<tr><td colspan="7" class="empty-state">未找到匹配币种</td></tr>`;
       bindCurrencySelectButtons(tbody);
     }
   });

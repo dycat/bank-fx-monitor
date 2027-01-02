@@ -233,6 +233,7 @@ export interface SpreadHistoryStats {
   maxSpreadBps: number;
   stdSpreadBps: number;
   p15SpreadBps: number;
+  p50SpreadBps?: number;
   p85SpreadBps: number;
   weekdayAvgSpreadBps: number | null;
   weekendAvgSpreadBps: number | null;

@@ -20,6 +20,6 @@ Recorded permanently in `AGENTS.md` at the repository root.
 
 2. **Isolate channel settings in Add/Edit Channel dialog (`src/client/main.ts`, `src/client/styles.css`)**
    - Replaced the single mixed `<form>` containing hidden `notify_hub`, `bark`, and `smtp` sections with an accessible tablist (`role="tablist"`, `aria-selected`, keyboard arrow/Home/End navigation, underline indicator via `border-block-end` pseudo-element) when creating a channel.
-   - Only the active channel's dedicated form fields are mounted inside `<div role="tabpanel">`, keeping per-channel drafts separate and preventing hidden-field leakage or validation conflicts.
+   - Only the active channel's dedicated form fields are mounted inside `<div role="tabpanel">`, keeping per-channel configuration and secret drafts isolated (while sharing the common `name` and `enabled` fields across tabs) to prevent hidden-field leakage or validation conflicts.
    - Editing an existing channel shows only that channel's dedicated form with no type switcher.
    - Streamlined labels inside each channel panel (e.g. `notify-hub` HTTP URL input only renders when `HTTPS URL` mode is selected).

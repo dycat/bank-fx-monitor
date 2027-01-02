@@ -992,27 +992,31 @@ export async function getReferenceRateHistory(
 ): Promise<ReferenceRateRecord[]> {
   const currency = params.currency.toUpperCase();
   const limit = Math.min(Math.max(params.limit ?? 200, 1), 1000);
-  // Include the latest pre-window parity per source so step-lines stay anchored on weekends/holidays
+  // Include the latest pre-window parity per source so step-lines stay anchored on weekends/holidays.
+  // Take the most recent `limit` rows first, then re-order ascending for chronological plotting.
   const { results } = await db
     .prepare(
       `SELECT * FROM (
-         SELECT * FROM fx_reference_rates
-         WHERE currency = ? AND rate_date >= ?
-         UNION
-         SELECT r.*
-         FROM fx_reference_rates r
-         INNER JOIN (
-           SELECT source, MAX(rate_date) AS max_date
-           FROM fx_reference_rates
-           WHERE currency = ? AND rate_date < ?
-           GROUP BY source
-         ) prev
-           ON r.source = prev.source
-          AND r.currency = ?
-          AND r.rate_date = prev.max_date
+         SELECT * FROM (
+           SELECT * FROM fx_reference_rates
+           WHERE currency = ? AND rate_date >= ?
+           UNION
+           SELECT r.*
+           FROM fx_reference_rates r
+           INNER JOIN (
+             SELECT source, MAX(rate_date) AS max_date
+             FROM fx_reference_rates
+             WHERE currency = ? AND rate_date < ?
+             GROUP BY source
+           ) prev
+             ON r.source = prev.source
+            AND r.currency = ?
+            AND r.rate_date = prev.max_date
+         )
+         ORDER BY rate_date DESC, source ASC
+         LIMIT ?
        )
-       ORDER BY rate_date ASC, source ASC
-       LIMIT ?`,
+       ORDER BY rate_date ASC, source ASC`,
     )
     .bind(currency, params.sinceDate, currency, params.sinceDate, currency, limit)
     .all<ReferenceRateRow>();
